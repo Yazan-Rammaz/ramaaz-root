@@ -37,7 +37,18 @@ import { fileURLToPath } from 'node:url';
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const vendor = join(root, 'public', 'vendor');
 
-const OPENCV_URL = 'https://docs.opencv.org/4.x/opencv.js';
+/*
+ * Where opencv.js comes from, tried in order (2026-11-29). One host only meant one
+ * outage failed every deploy: docs.opencv.org answered 504 three times and both
+ * consoles' Cloudflare builds stopped. The usual address first (the latest 4.x, as
+ * before), then the same site's pinned 4.10.0, then the identical build on a
+ * different network (jsDelivr, @techstark/opencv-js 4.10.0).
+ */
+const OPENCV_URLS = [
+    'https://docs.opencv.org/4.x/opencv.js',
+    'https://docs.opencv.org/4.10.0/opencv.js',
+    'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js',
+];
 /** Sanity floor — the real file is ~10.5 MB; anything smaller is an error page. */
 const OPENCV_MIN_BYTES = 5 * 1024 * 1024;
 
@@ -155,22 +166,25 @@ async function syncOpenCv() {
         return true;
     }
     mkdirSync(vendor, { recursive: true });
-    console.log(`[sync-vendor] opencv.js: downloading from ${OPENCV_URL} …`);
-    try {
-        const buf = await fetchWithRetry(OPENCV_URL, 3);
-        // Guard against a proxy/captive-portal HTML page being written as JS —
-        // it would fail confusingly at runtime instead of here.
-        if (buf.length < OPENCV_MIN_BYTES) {
-            throw new Error(`got ${buf.length} bytes, expected >= ${OPENCV_MIN_BYTES}`);
+    for (const url of OPENCV_URLS) {
+        console.log(`[sync-vendor] opencv.js: downloading from ${url} …`);
+        try {
+            const buf = await fetchWithRetry(url, 2);
+            // Guard against a proxy/captive-portal HTML page being written as JS —
+            // it would fail confusingly at runtime instead of here.
+            if (buf.length < OPENCV_MIN_BYTES) {
+                throw new Error(`got ${buf.length} bytes, expected >= ${OPENCV_MIN_BYTES}`);
+            }
+            writeFileSync(dest, buf);
+            console.log(`[sync-vendor] opencv.js: ${(buf.length / 1048576).toFixed(1)} MB from ${url}`);
+            return true;
+        } catch (err) {
+            console.warn(`[sync-vendor] opencv.js from ${url} failed: ${err.message} — trying the next source`);
         }
-        writeFileSync(dest, buf);
-        console.log(`[sync-vendor] opencv.js: ${(buf.length / 1048576).toFixed(1)} MB`);
-        return true;
-    } catch (err) {
-        console.error(`[sync-vendor] opencv.js FAILED: ${err.message}`);
-        console.error('[sync-vendor] ID capture will not work until this succeeds.');
-        return false;
     }
+    console.error('[sync-vendor] opencv.js FAILED from every source.');
+    console.error('[sync-vendor] ID capture will not work until this succeeds.');
+    return false;
 }
 
 // ── The face landmarker model ───────────────────────────────────────────────
