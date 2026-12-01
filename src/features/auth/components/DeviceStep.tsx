@@ -70,11 +70,6 @@ export function DeviceStep() {
             // cannot be bound to an IP address, so an rp.id that is a domain
             // while the page is served from 192.168.x.x fails before the
             // prompt appears.
-            console.info('[device] ceremony:', {
-                mode: options.mode,
-                rp: (options.publicKey as { rp?: unknown }).rp,
-                origin: window.location.origin,
-            });
             credential = (await (options.mode === 'register'
                 ? navigator.credentials.create({
                       publicKey: publicKey as PublicKeyCredentialCreationOptions,

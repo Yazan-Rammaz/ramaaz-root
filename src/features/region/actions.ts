@@ -48,7 +48,6 @@ async function setDefaultCurrency(
   resume: Resume | undefined,
   keep: Omit<Resume, "commandId" | "step">,
 ): Promise<{ data: unknown } | WriteResult> {
-  console.info(`[rdb] country.currency.assign ${currencyId} → country ${countryId}`);
   try {
     return await step(
       "country.currency.assign",
@@ -369,7 +368,6 @@ export async function createCurrencyAction(
     const id = field(created.data, "id") ?? "";
     // The id the country link will send (`country.currency.assign`) — logged
     // so a later `404 CURRENCY_NOT_FOUND` can be checked against it.
-    console.info(`[rdb] currency.create ${symbol} → id ${id || "(none in the answer)"}`);
     return { ok: { id } };
   } catch (error) {
     return failure(error);

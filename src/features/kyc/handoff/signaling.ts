@@ -55,7 +55,12 @@ export async function waitForSdp(
         const res = await fetch(roomUrl(room, role), { signal, cache: 'no-store' });
 
         if (res.status === 200) return res.text();
-        if (res.status === 410) throw new Error('That code expired. Generate a new one.');
+        if (res.status === 410) {
+            // Named, so the computer can replace the code silently (useCameraHandoff).
+            const expired = new Error('That code expired. Generate a new one.');
+            expired.name = 'RoomExpired';
+            throw expired;
+        }
         if (res.status !== 204) throw new Error(`Hand-off failed (${res.status})`);
 
         await new Promise((r) => setTimeout(r, intervalMs));

@@ -31,6 +31,19 @@ interface CustomQRCodeProps {
     size?: number;
     errorCorrectionLevel?: 'L' | 'M' | 'Q' | 'H';
     bg?: string;
+    /**
+     * A class on each of the three finder patterns (ring + core), scaled about
+     * its own centre — for an animation on the code's corners. Keep any motion
+     * small: these are what a scanner locks onto.
+     */
+    finderClassName?: string;
+    /**
+     * Fill the parent box (square, centred) instead of drawing at `size` px.
+     * `size` then only sets the drawing's own units. A CSS `width: 100%` on the
+     * <svg> was not enough: the `width` attribute kept winning, so the code stayed
+     * at `size` px and sat against the box's left edge (2026-12-01).
+     */
+    fill?: boolean;
 }
 
 // Check if a module is part of a finder pattern area (including separators)
@@ -49,6 +62,8 @@ export function CustomQRCode({
     size = 250,
     errorCorrectionLevel = 'L',
     bg = '#FFFFFF',
+    finderClassName,
+    fill = false,
 }: CustomQRCodeProps) {
     const svgElements = useMemo(() => {
         let qr;
@@ -145,33 +160,37 @@ export function CustomQRCode({
                     fill={bg}
                 />,
             );
-            // Outer ring (stroke only)
+            // Ring and core grouped, so a caller can animate a finder as one piece
+            // (`finderClassName`) while the background under it stays put.
             elements.push(
-                <rect
-                    key={`fo-${i}`}
-                    x={pos.x + strokeW / 2}
-                    y={pos.y + strokeW / 2}
-                    width={finderSize - strokeW}
-                    height={finderSize - strokeW}
-                    rx={outerR}
-                    ry={outerR}
-                    fill="none"
-                    stroke="black"
-                    strokeWidth={strokeW}
-                />,
-            );
-            // Inner filled core
-            elements.push(
-                <rect
-                    key={`fc-${i}`}
-                    x={pos.x + corePad}
-                    y={pos.y + corePad}
-                    width={coreSize}
-                    height={coreSize}
-                    rx={coreR}
-                    ry={coreR}
-                    fill="black"
-                />,
+                <g
+                    key={`fg-${i}`}
+                    className={finderClassName}
+                    style={finderClassName ? { transformBox: 'fill-box', transformOrigin: 'center' } : undefined}
+                >
+                    {/* Outer ring (stroke only) */}
+                    <rect
+                        x={pos.x + strokeW / 2}
+                        y={pos.y + strokeW / 2}
+                        width={finderSize - strokeW}
+                        height={finderSize - strokeW}
+                        rx={outerR}
+                        ry={outerR}
+                        fill="none"
+                        stroke="black"
+                        strokeWidth={strokeW}
+                    />
+                    {/* Inner filled core */}
+                    <rect
+                        x={pos.x + corePad}
+                        y={pos.y + corePad}
+                        width={coreSize}
+                        height={coreSize}
+                        rx={coreR}
+                        ry={coreR}
+                        fill="black"
+                    />
+                </g>,
             );
         });
 
@@ -180,7 +199,7 @@ export function CustomQRCode({
         // rdb's copy omits it, so a changed background left the three finders
         // backed by the old colour — invisible on white, and a pale square in
         // each corner on anything else.
-    }, [value, size, errorCorrectionLevel, bg]);
+    }, [value, size, errorCorrectionLevel, bg, finderClassName]);
 
     if (!svgElements) {
         return <div style={{ width: size, height: size }} />;
@@ -189,8 +208,8 @@ export function CustomQRCode({
     return (
         <svg
             xmlns="http://www.w3.org/2000/svg"
-            width={size}
-            height={size}
+            width={fill ? '100%' : size}
+            height={fill ? '100%' : size}
             viewBox={`0 0 ${size} ${size}`}
             role="img"
             aria-label={`QR Code for ${value}`}

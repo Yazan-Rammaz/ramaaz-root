@@ -14,7 +14,7 @@ import { useFacePhoto } from '@/features/kyc/hooks/useFacePhoto';
 import { PhotoGlass } from '@/features/kyc/components/PhotoGlass';
 import { SparkField } from '@/features/kyc/components/SparkField';
 import { VerdictMark } from '@/features/kyc/components/VerdictMark';
-import { VerdictMesh } from '@/features/kyc/components/VerdictMesh';
+import { FaceFocusBlur } from '@/features/kyc/components/FaceFocusBlur';
 import { useStillMesh } from '@/features/kyc/hooks/useStillMesh';
 import { MIRROR_CLASS } from '@/features/kyc/config/capture';
 import { Icon } from '@/components/ui/Icon';
@@ -730,7 +730,13 @@ export default function FaceMatchScreen({
                     ⚠️ Cosmetic only, like every other display of this frame.
                     `runMatch` builds its evidence from the untouched bytes and
                     the server never sees anything this does. */}
-                {facePhoto && (
+                {/* The result — success or failure: the face clear and the photo
+                    blurring gradually toward the edges, like the live camera
+                    (FaceFocusBlur, 2026-12-01). The glass below is for the other states. */}
+                {facePhoto && (matchState === 'success' || matchState === 'failed') && (
+                    <FaceFocusBlur src={facePhoto} mesh={successMesh} box={{ w: 300, h: 350 }} className={MIRROR_CLASS} />
+                )}
+                {facePhoto && matchState !== 'success' && matchState !== 'failed' && (
                     <PhotoGlass
                         src={facePhoto}
                         width={300}
@@ -787,11 +793,9 @@ export default function FaceMatchScreen({
                     still be refused. */}
                 {celebrating && (
                     <span aria-hidden className="pointer-events-none absolute inset-0 z-30">
-                        {successMesh.ready && <VerdictMesh phase="passed" mesh={successMesh} />}
-                        <VerdictMark
-                            phase="passed"
-                            glyph={successMesh.settled && !successMesh.ready}
-                        />
+                        {/* No mesh on the comparison's result (2026-12-01) — the green light
+                            and edge only. */}
+                        <VerdictMark phase="passed" glyph={false} />
                     </span>
                 )}
 

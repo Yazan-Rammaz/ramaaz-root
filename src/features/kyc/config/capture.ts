@@ -1820,7 +1820,8 @@ export const CAPTURE_LIVE_GLASS = {
      * hide, not less. 16 is about an eye's width at capture distance, which is
      * the range over which softening still reads as softening.
      */
-    blur: 16,
+    // 6: lighter than the checking glass (10), heavy only at the edges (2026-12-01).
+    blur: 6,
 
     /** Saturation on the copy — glass concentrates colour slightly. */
     saturation: 1.3,

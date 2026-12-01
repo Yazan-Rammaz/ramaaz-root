@@ -134,26 +134,13 @@ async function proxy(req: NextRequest): Promise<Response> {
   // and it must go as X-Step-Token rather than a bearer so the Worker commits
   // to the step-scoped route. A stale access cookie must not shadow it.
   const challenge = await readChallenge();
-  /**
-   * Which credential went out — and whether ANY did.
-   *
-   * The Worker answers a bare 401 when it finds neither, and from the browser
-   * that is indistinguishable from a refusal: the enrolment step failed this
-   * way after a long ID capture and the screen blamed the user's face. The
-   * cause is almost always that the challenge cookie aged out
-   * (CHALLENGE_MAX_AGE, ten minutes) while the images were being taken. Naming
-   * it here costs one word per request and settles it.
-   */
-  let credential: 'step-token' | 'bearer' | 'none' = 'none';
 
   if (challenge.challengeToken) {
     headers["X-Step-Token"] = challenge.challengeToken;
-    credential = 'step-token';
   } else {
     const accessToken = await getAccessToken();
     if (accessToken) {
       headers["Authorization"] = `Bearer ${accessToken}`;
-      credential = 'bearer';
     }
   }
 
@@ -179,9 +166,6 @@ async function proxy(req: NextRequest): Promise<Response> {
     // either Worker's tail, which is indistinguishable from the Worker
     // rejecting the request. Knowing which path was taken is the difference
     // between debugging our proxy and debugging the KYC service.
-    console.log(
-      `[kyc proxy] ${req.method} ${pathname} via ${binding ? 'binding' : 'fetch'} auth=${credential} → ${target}`,
-    );
 
     res = binding ? await binding.fetch(target, init) : await fetch(target, init);
   } catch (error) {
@@ -204,38 +188,6 @@ async function proxy(req: NextRequest): Promise<Response> {
   // — so rewriting them here would break the caller's own error handling.
   const payload = await res.text();
 
-  // ── The only place a deployed run's verdict is visible ──────────────────────
-  //
-  // On Cloudflare this proxy reaches the Worker through a SERVICE BINDING, and
-  // a binding's sub-request does not appear in the target Worker's `wrangler
-  // tail`, nor does the target's console output appear in ours. So a deployed
-  // face check that fails leaves no trace anywhere: the screen shows one fixed
-  // line by design, and both tails show only that a request happened.
-  //
-  // Logged here, on our side of the binding, and deliberately field-by-field:
-  //   NEVER the whole body — it carries `stepToken`, a single-use credential
-  //   that must not be written to a log, and on other routes base64 images.
-  // Only the verdict fields, which are what an operator actually needs.
-  try {
-    const body = JSON.parse(payload) as Record<string, unknown>;
-    console.log(
-      `[kyc proxy] ${req.method} ${pathname} → ${res.status}`,
-      JSON.stringify({
-        status: body.status,
-        reason: body.reason,
-        code: body.code,
-        message: body.message,
-        faceMatchScore: body.faceMatchScore,
-        livenessConfidence: body.livenessConfidence,
-        selfieVsIdScore: body.selfieVsIdScore,
-        error: body.error,
-        hasStepToken: Boolean(body.stepToken),
-      }),
-    );
-  } catch {
-    // Not JSON — an image or an empty body. The status alone is the signal.
-    console.log(`[kyc proxy] ${req.method} ${pathname} → ${res.status} (${payload.length}b)`);
-  }
   // ⚠️ 204/205/304 are "null body statuses" — the Response constructor REFUSES
   // a body with them, and an empty string still counts as a body. So
   // `new Response(await res.text(), { status: 204 })` throws TypeError and this

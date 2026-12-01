@@ -4,11 +4,14 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { Icon } from '@/components/ui/Icon';
 import type { HandoffMessage, IdMirror, PhoneStage } from './useCameraHandoff';
-import { motion } from 'motion/react';
-import { buildOverlayPath } from '@/features/kyc/hooks/useDocumentScanner';
 import { CornerBrackets } from '@/features/kyc/components/CornerBrackets';
 import { warmUpLandmarker } from '@/features/kyc/hooks/useFaceLandmarker';
 import { FaceMesh } from '@/features/kyc/components/FaceMesh';
+import { AiMatchMeter } from '@/features/kyc/components/AiMatchMeter';
+import { DocFocus } from '@/features/kyc/components/DocFocus';
+import { ScanOverlay } from '@/features/kyc/handoff/HandoffQr';
+import { byQuadrant } from '@/features/kyc/hooks/useDocumentConfidence';
+import { glideZoom, zoomCaps, type ZoomGlider } from '@/features/kyc/handoff/zoomGlide';
 import { LivenessVerdict } from '@/features/kyc/components/LivenessVerdict';
 import { CAPTURE_LIVE_GLASS, GLASS_VARS } from '@/features/kyc/config/capture';
 import '@/features/kyc/components/liveness.css';
@@ -62,6 +65,12 @@ function tuneSender(sender: RTCRtpSender) {
     void sender.setParameters(params).catch(() => {});
 }
 
+/** How quickly the camera's zoom glides to the computer's target (time constant, ms). */
+const ZOOM_GLIDE_MS = 160;
+
+/** The camera preview's blur until the computer is connected (px). */
+const CONNECT_BLUR = 12;
+
 export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | 'environment' }) {
     const t = useTranslations('auth');
     const [phase, setPhase] = useState<
@@ -98,6 +107,8 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
     const [idPreview, setIdPreview] = useState<string | null>(null);
     /** The picture's own size, to put the card's corners where they are on THIS frame. */
     const [videoSize, setVideoSize] = useState<{ w: number; h: number } | null>(null);
+    /** A face on the camera now — the glass fades in around it (FaceMesh `onFace`). */
+    const [faceOn, setFaceOn] = useState(false);
     const [stage, setStage] = useState<PhoneStage>('live');
     const [progress, setProgress] = useState<number | null>(null);
     const [snapshot, setSnapshot] = useState<string | null>(null);
@@ -128,14 +139,32 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
     const pcRef = useRef<RTCPeerConnection | null>(null);
     const streamRef = useRef<MediaStream | null>(null);
 
-    const connect = useCallback(async () => {
-        setPhase('starting');
-        setError(null);
+    /** The video sender, made before the camera exists; the camera is put into it later. */
+    const senderRef = useRef<RTCRtpSender | null>(null);
+    /** The answer is written: the room is spent, and a retry may only ask for the camera again. */
+    const answeredRef = useRef(false);
+    /** The link to the computer is connected. */
+    const linkUpRef = useRef(false);
 
-        const abort = new AbortController();
+    const fail = useCallback(
+        (err: unknown) => {
+            const name = (err as Error)?.name;
+            console.error('[handoff/phone] failed:', err);
+            setError(
+                name === 'NotAllowedError'
+                    ? t('phoneAllowCamera')
+                    : name === 'NotFoundError'
+                      ? t('phoneNoCamera')
+                      : t('phoneCameraFailed'),
+            );
+            setPhase('failed');
+        },
+        [t],
+    );
 
-        try {
-            const stream = await navigator.mediaDevices.getUserMedia({
+    const getCamera = useCallback(
+        () =>
+            navigator.mediaDevices.getUserMedia({
                 // `ideal`, not `exact`: a tablet or a phone with an unusual
                 // camera set should still work rather than throwing
                 // OverconstrainedError and stranding the user here.
@@ -163,30 +192,113 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                     frameRate: { ideal: 30, min: 15 },
                 },
                 audio: false,
-            });
+            }),
+        [facing],
+    );
 
-            streamRef.current = stream;
-            if (videoRef.current) videoRef.current.srcObject = stream;
+    /*
+     * ── The camera's zoom, driven by the computer (2026-12-01) ───────────────
+     * The computer decides the zoom — in toward the face while AWS asks for
+     * "closer", back to where it started just before the capture — from AWS's
+     * match bar, which only it can see. This phone owns the camera, so it reports
+     * the zoom range and APPLIES the computer's targets (remoteZoom).
+     *
+     * It GLIDES to each target rather than jumping: every frame it moves part of
+     * the way there (ZOOM_GLIDE_MS is the time constant), sending the camera a
+     * new value whenever the glide crosses one of its steps — so the zoom in and
+     * the return both read as one continuous camera move.
+     */
+    const zoomCapsRef = useRef<{ min: number; max: number; step: number; value: number } | null>(null);
+    const zoomGliderRef = useRef<ZoomGlider | null>(null);
 
+    /** Tell the computer what this camera can zoom, once both ends are ready. */
+    const reportZoom = useCallback(() => {
+        const caps = zoomCapsRef.current;
+        const ch = channelRef.current;
+        if (caps && ch?.readyState === 'open') {
+            ch.send(JSON.stringify({ type: 'zoomCaps', ...caps } satisfies HandoffMessage));
+        }
+    }, []);
+
+    const startZoom = useCallback(
+        (track: MediaStreamTrack) => {
+            const caps = zoomCaps(track);
+            if (!caps) return;
+            zoomCapsRef.current = caps;
+            reportZoom();
+            zoomGliderRef.current?.stop();
+            // Glides to each target the computer sends (zoomGlide, shared with a
+            // phone using its own camera directly).
+            zoomGliderRef.current = glideZoom(track, caps, ZOOM_GLIDE_MS);
+        },
+        [reportZoom],
+    );
+
+    /** Put the camera into the link that is already answered. */
+    const attachCamera = useCallback(async (camera: Promise<MediaStream>) => {
+        const stream = await camera;
+        streamRef.current = stream;
+        if (videoRef.current) videoRef.current.srcObject = stream;
+        const track = stream.getVideoTracks()[0];
+        // A face check needs every frame the same size: under a weak link, drop
+        // frames rather than resolution. The computer redraws at a constant size
+        // anyway; this keeps that picture sharp.
+        track.contentHint = 'detail';
+        const sender = senderRef.current;
+        if (sender) {
+            // No renegotiation: the sender was in the answer from the start.
+            await sender.replaceTrack(track);
+            tuneSender(sender);
+        }
+        startZoom(track);
+        setPhase(linkUpRef.current ? 'live' : 'waiting');
+    }, [startZoom]);
+
+    /*
+     * The computer is answered FIRST, the camera put in after (2026-12-01).
+     *
+     * It was camera, then answer: the computer learnt the code had been scanned
+     * only once the person had allowed the camera, so its "scanned" state began
+     * late. Now the answer carries an empty video sender, goes as soon as this
+     * page opens, and the camera is put into that sender when it is allowed —
+     * `replaceTrack`, no second exchange. The computer waits for the first video
+     * before it goes live (useCameraHandoff).
+     *
+     * The camera is still ASKED at once, alongside the signaling, so the
+     * permission prompt is not held back by the network.
+     */
+    const connect = useCallback(async () => {
+        setPhase('starting');
+        setError(null);
+
+        // A retry after a refused camera. The answer is write-once, so the link
+        // already made is kept and only the camera is asked for again.
+        if (answeredRef.current && pcRef.current) {
+            try {
+                await attachCamera(getCamera());
+            } catch (err) {
+                fail(err);
+            }
+            return;
+        }
+
+        const abort = new AbortController();
+        const camera = getCamera();
+        // Handled where it is awaited; this only keeps an early refusal from
+        // being reported as unhandled while the signaling is still running.
+        camera.catch(() => {});
+
+        try {
             const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
             pcRef.current = pc;
-            let videoSender: RTCRtpSender | null = null;
-            stream.getTracks().forEach((t) => {
-                // A face check needs every frame the same size: under a weak
-                // link, drop frames rather than resolution. The computer redraws
-                // at a constant size anyway; this keeps that picture sharp.
-                if (t.kind === 'video') t.contentHint = 'detail';
-                const sender = pc.addTrack(t, stream);
-                if (t.kind === 'video') {
-                    videoSender = sender;
-                    tuneSender(sender);
-                }
-            });
 
             // The computer creates the channel, so this side receives it.
             pc.addEventListener('datachannel', (e) => {
                 if (e.channel.label !== 'hints') return;
                 channelRef.current = e.channel;
+                // The zoom range goes to the computer as soon as it can be sent.
+                if (e.channel.readyState === 'open') reportZoom();
+                else e.channel.addEventListener('open', reportZoom);
                 // The computer is finished with this camera — an "end" message, or its
                 // channel closing (2026-11-25): the camera stops NOW, not when the link
                 // times out. After a pass the page finishes on "Done"; otherwise it
@@ -216,6 +328,7 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                     if (msg.type === 'stage') setStage(msg.stage);
                     if (msg.type === 'id') setIdState(msg.id);
                     if (msg.type === 'idPreview') setIdPreview(msg.src);
+                    if (msg.type === 'zoom') zoomGliderRef.current?.setTarget(msg.value);
                     if (msg.type === 'progress') {
                         setProgress(msg.value);
                         matchRef.current = msg.value ?? 0;
@@ -227,9 +340,21 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
             const offer = await waitForSdp(room, 'offer', abort.signal);
 
             await pc.setRemoteDescription({ type: 'offer', sdp: offer });
+            // The offer's video slot made a transceiver here; it SENDS, with no
+            // camera yet. (One from `addTransceiver` beforehand would not be matched
+            // to that slot — only `addTrack` senders are reused, and there is no
+            // track to add yet.)
+            const transceiver = pc.getTransceivers().find((tr) => tr.receiver.track.kind === 'video');
+            if (!transceiver) throw new Error('The offer carries no video.');
+            transceiver.direction = 'sendonly';
+            // A stream id for the computer's `ontrack` (it also copes without one).
+            transceiver.sender.setStreams?.(new MediaStream());
+            senderRef.current = transceiver.sender;
+            const videoSender = transceiver.sender;
             await pc.setLocalDescription(await pc.createAnswer());
             await iceGatheringComplete(pc);
             await putSdp(room, 'answer', pc.localDescription?.sdp ?? '');
+            answeredRef.current = true;
 
             let dropTimer: ReturnType<typeof setTimeout> | null = null;
             pc.addEventListener('connectionstatechange', () => {
@@ -238,9 +363,12 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                     dropTimer = null;
                 }
                 if (pc.connectionState === 'connected') {
-                    setPhase('live');
+                    linkUpRef.current = true;
+                    // Live once there is a camera too; until then the camera step
+                    // (prompt, or its error) keeps the screen.
+                    if (streamRef.current) setPhase('live');
                     // Encodings exist for certain only once negotiated (Safari): set again.
-                    if (videoSender) tuneSender(videoSender);
+                    tuneSender(videoSender);
                 }
 
                 // ⚠️ `closed` and `disconnected` matter as much as `failed`.
@@ -259,19 +387,14 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                 if (pc.connectionState === 'failed' || pc.connectionState === 'closed') end();
                 else if (pc.connectionState === 'disconnected') dropTimer = setTimeout(end, 8000);
             });
+
+            await attachCamera(camera);
         } catch (err) {
-            const name = (err as Error)?.name;
-            console.error('[handoff/phone] failed:', err);
-            setError(
-                name === 'NotAllowedError'
-                    ? t('phoneAllowCamera')
-                    : name === 'NotFoundError'
-                      ? t('phoneNoCamera')
-                      : t('phoneCameraFailed'),
-            );
-            setPhase('failed');
+            // The link never got made: a camera that opens anyway must not stay on.
+            if (!answeredRef.current) void camera.then((s) => s.getTracks().forEach((tr) => tr.stop()), () => {});
+            fail(err);
         }
-    }, [room, facing, t]);
+    }, [room, getCamera, attachCamera, fail, reportZoom]);
 
     /**
      * Freeze on the last frame, or go live again.
@@ -403,6 +526,7 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
     useEffect(() => {
         void connect();
         return () => {
+            zoomGliderRef.current?.stop();
             pcRef.current?.close();
             streamRef.current?.getTracks().forEach((t) => t.stop());
         };
@@ -437,7 +561,21 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
     }
 
     return (
-        <main className="flex h-full flex-col items-center justify-center bg-white px-20">
+        // `pb-90` lifts the whole column above the middle of the screen: the
+        // frame sits a little high rather than dead centre (2026-12-01).
+        <main className="flex h-full flex-col items-center justify-center bg-white px-20 pb-90">
+            {/*
+              The same header the computer shows above its frame (FaceLivenessScreen /
+              IDCaptureScreen), so the phone reads as the same step and not a bare
+              camera: the title, then the step's icon and name.
+            */}
+            <h1 className="h-38 fz-24 leading-none font-bold text-[#1D1D1D]">{t('identityTitle')}</h1>
+            <div className="flex items-center gap-6" style={{ marginTop: '0.75rem', marginBottom: '0.75rem' }}>
+                <Icon name={mirror ? 'kyc/face_detect' : 'kyc/id_detect'} width={20} height={20} alt="" />
+                <span className="fz-14 leading-none font-medium text-[#1D1D1D]">
+                    {mirror ? t('liveFaceDetection') : t('liveIdDetection')}
+                </span>
+            </div>
             {/*
               The phone is a viewfinder, not a control surface. There is no
               capture button: the desktop decides when a frame is taken, because
@@ -449,7 +587,18 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
               more, so this follows. A back camera never could — text on a
               document would read backwards.
             */}
-            <div className="relative h-400 w-350">
+            {/*
+              The same frame as the computer's (FaceLivenessScreen / IDCaptureScreen):
+              350 × 400, radius 30, black behind the picture, and clipping what is
+              inside it — so the blur below stays within the frame's edges.
+            */}
+            <div className="relative isolate h-400 w-350 shrink-0 overflow-hidden rad-30 bg-black">
+                {/*
+                  Blurred until the computer is connected (2026-12-01): the camera
+                  is already open, but nothing is being checked yet, so the picture
+                  shows as a soft preview that comes into focus the moment the link
+                  is up. It replaced the "Connecting to your computer…" line.
+                */}
                 <video
                     ref={videoRef}
                     autoPlay
@@ -457,7 +606,8 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                     muted
                     onLoadedMetadata={(e) => setVideoSize({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })}
                     onResize={(e) => setVideoSize({ w: e.currentTarget.videoWidth, h: e.currentTarget.videoHeight })}
-                    className={`h-400 w-350 rad-30 object-cover ${facing === 'user' ? MIRROR_CLASS : ''} ${cameraLive ? '' : 'invisible'}`}
+                    className={`h-full w-full object-cover ${facing === 'user' ? MIRROR_CLASS : ''} ${cameraLive ? '' : 'invisible'}`}
+                    style={{ filter: `blur(${phase === 'live' ? 0 : CONNECT_BLUR}px)`, transition: 'filter 0.6s ease-out' }}
                 />
 
                 {/*
@@ -491,7 +641,11 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                 {mirror && phase === 'live' && stage === 'live' && CAPTURE_LIVE_GLASS.enabled && (
                     // The glass, as on the computer (its "copy" pane): liveness.css shows
                     // it under `.rz-liveness[data-glass='copy']`.
-                    <div className="rz-liveness pointer-events-none absolute inset-0 overflow-hidden rad-30" data-glass="copy">
+                    <div
+                        className="rz-liveness pointer-events-none absolute inset-0 overflow-hidden rad-30"
+                        data-glass="copy"
+                        data-face={faceOn ? 'on' : undefined}
+                    >
                         <video
                             ref={(el) => {
                                 glassRef.current = el;
@@ -512,17 +666,22 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                     // NOT mirrored here: the mesh canvas flips itself to match the picture
                     // (FaceMesh, CAPTURE_MIRROR). A second flip made it move against the face.
                     <div className="pointer-events-none absolute inset-0 overflow-hidden rad-30">
-                        <FaceMesh videoRef={videoRef} canvasRef={meshCanvasRef} matchRef={matchRef} onBounds={placeGlass} />
+                        <FaceMesh
+                            videoRef={videoRef}
+                            canvasRef={meshCanvasRef}
+                            matchRef={matchRef}
+                            onBounds={placeGlass}
+                            onFace={setFaceOn}
+                        />
                     </div>
                 )}
                 {mirror && phase === 'live' && stage === 'live' && (
                     <CornerBrackets color="#FFEB00" inset={22} className="z-2" />
                 )}
-                {mirror && phase === 'live' && stage === 'live' && progress !== null && (
-                    // AWS's oval-match bar: blue fill on a light track, as on the computer.
-                    <div className="absolute inset-x-24 bottom-12 z-3 h-8 overflow-hidden rounded-full bg-white/30">
-                        <div className="h-full rounded-full bg-[#3066CC] transition-[width] duration-200" style={{ width: `${Math.round(progress * 100)}%` }} />
-                    </div>
+                {mirror && phase === 'live' && stage === 'live' && (
+                    // The match, as the same AI meter the computer shows.
+                    // Only while a face is in the frame (`faceOn`, from the mesh).
+                    <AiMatchMeter read={() => (faceOn ? progress : null)} />
                 )}
                 {mirror && (stage === 'checking' || stage === 'passed' || stage === 'failed') && (
                     <div className="absolute inset-0 z-10 overflow-hidden rad-30">
@@ -555,15 +714,22 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                   still print here, because there is nothing else on this screen
                   to carry them.
                 */}
-                {!done && (!mirror || stage === 'live') && (hint || phase !== 'live') && !(!mirror && idState) &&
+                {/* Not while the camera starts or the computer connects: the blurred
+                    picture says that on its own (2026-12-01). */}
+                {!done &&
+                    phase !== 'starting' &&
+                    phase !== 'waiting' &&
+                    (!mirror || stage === 'live') &&
+                    (hint || phase !== 'live') &&
+                    !(!mirror && idState) &&
                     (mirror && phase === 'live' ? (
                         // The computer's hint, exactly: a dark pill on ONE line, centred across
                         // the whole frame at its foot (it was positioned from the middle, so it
                         // had half the width and wrapped).
-                        <div role="status" className="absolute inset-x-0 z-3 flex justify-center px-12" style={{ bottom: '1.875rem' }}>
+                        <div role="status" className="absolute inset-x-0 z-3 flex justify-center px-12" style={{ bottom: '0.5rem' }}>
                             <span
-                                className="max-w-full overflow-hidden rounded-full bg-black/75 text-center fz-14 leading-none font-medium text-ellipsis whitespace-nowrap text-white"
-                                style={{ padding: '0.625rem 1rem' }}
+                                className="rz-frost rz-pill rad-12 text-center fz-12 leading-snug font-medium text-white"
+                                style={{ padding: '0.3125rem 0.625rem' }}
                             >
                                 {message}
                             </span>
@@ -571,7 +737,7 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                     ) : (
                         <p
                             role="status"
-                            className="fz-16 absolute inset-x-16 bottom-20 rad-12 bg-black/65 px-16 py-12 text-center leading-normal font-semibold text-white"
+                            className="rz-frost fz-16 absolute inset-x-16 bottom-20 rad-12 px-16 py-12 text-center leading-normal font-semibold text-white"
                         >
                             {message}
                         </p>
@@ -616,7 +782,10 @@ function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h
                   const scale = Math.max(FRAME_W / video.w, FRAME_H / video.h);
                   const ox = (FRAME_W - video.w * scale) / 2;
                   const oy = (FRAME_H - video.h * scale) / 2;
-                  return id.corners.map(([x, y]) => [x * video.w * scale + ox, y * video.h * scale + oy] as const);
+                  const m = id.corners.map(([x, y]) => ({ x: x * video.w * scale + ox, y: y * video.h * scale + oy }));
+                  // By position round the card, so each bracket points inward (byQuadrant).
+                  const q = byQuadrant({ topLeft: m[0], topRight: m[1], bottomRight: m[2], bottomLeft: m[3] });
+                  return [q.topLeft, q.topRight, q.bottomRight, q.bottomLeft].map((p) => [p.x, p.y] as const);
               })()
             : null;
     const pct = (v: number, of: number) => `${((v / of) * 100).toFixed(2)}%`;
@@ -637,8 +806,11 @@ function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h
                 [inset, FRAME_H - inset - size],
             ][i] as [number, number];
         }
-        const x = i === 1 || i === 2 ? p[0] - size : p[0];
-        const y = i >= 2 ? p[1] - size : p[1];
+        // Just OUTSIDE the card's corner, so the arms frame the ID rather than cover it
+        // (2026-12-01) — as on the computer (IDCaptureScreen cornerGap).
+        const gap = 8;
+        const x = i === 1 || i === 2 ? p[0] + gap - size : p[0] - gap;
+        const y = i >= 2 ? p[1] + gap - size : p[1] - gap;
         return [Math.max(inset, x), Math.max(inset, y)];
     };
     const corner = (i: number) => {
@@ -657,31 +829,32 @@ function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h
                     ...(i === 1 ? { borderTopWidth: 3, borderRightWidth: 3, borderTopRightRadius: 10 } : {}),
                     ...(i === 2 ? { borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 10 } : {}),
                     ...(i === 3 ? { borderBottomWidth: 3, borderLeftWidth: 3, borderBottomLeftRadius: 10 } : {}),
-                    transition: 'top 0.25s ease, left 0.25s ease, border-color 0.5s ease',
+                    // The computer's timing and curve (IDCaptureScreen BRACKET_TRANSITION), with the soft focus.
+                    transition: 'top 0.7s cubic-bezier(0.22, 1, 0.36, 1), left 0.7s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.5s ease',
                 }}
             />
         );
     };
     return (
         <div className="pointer-events-none absolute inset-0 z-5 overflow-hidden rad-30" dir="ltr">
-            {pts && (
-                <svg className="absolute inset-0 h-full w-full" viewBox={`0 0 ${FRAME_W} ${FRAME_H}`} preserveAspectRatio="none" aria-hidden>
-                    <path
-                        d={buildOverlayPath(
-                            {
-                                topLeft: { x: pts[0][0], y: pts[0][1] },
-                                topRight: { x: pts[1][0], y: pts[1][1] },
-                                bottomRight: { x: pts[2][0], y: pts[2][1] },
-                                bottomLeft: { x: pts[3][0], y: pts[3][1] },
-                            },
-                            FRAME_W,
-                            FRAME_H,
-                        )}
-                        fill="rgba(0, 0, 0, 0.85)"
-                        fillRule="evenodd"
-                    />
-                </svg>
-            )}
+            {/* Soft focus round the card, only once the computer is sure it is the
+                document (`locked`) — as on the computer (DocFocus, 2026-12-01). */}
+            <DocFocus
+                corners={
+                    pts
+                        ? {
+                              topLeft: { x: pts[0][0], y: pts[0][1] },
+                              topRight: { x: pts[1][0], y: pts[1][1] },
+                              bottomRight: { x: pts[2][0], y: pts[2][1] },
+                              bottomLeft: { x: pts[3][0], y: pts[3][1] },
+                          }
+                        : null
+                }
+                width={FRAME_W}
+                height={FRAME_H}
+                mirror={false}
+                on={!!pts && id.locked}
+            />
             <div className="absolute inset-0">
                 {[0, 1, 2, 3].map(corner)}
             </div>
@@ -694,26 +867,28 @@ function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h
                 </div>
             )}
             {(id.state === 'processing' || preview) && preview && (
-                <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/80 backdrop-blur-sm">
-                    <div className="relative w-11/12 overflow-hidden rounded-xl border border-white/20 shadow-2xl">
+                // The live camera behind, softly blurred — as on the computer (2026-12-01).
+                <div
+                    className="absolute inset-0 z-10 flex items-center justify-center overflow-hidden"
+                    style={{ backdropFilter: 'blur(14px) saturate(1.15)', WebkitBackdropFilter: 'blur(14px) saturate(1.15)' }}
+                >
+                    <div className="relative w-11/12 overflow-hidden rounded-xl">
                         {/* eslint-disable-next-line @next/next/no-img-element -- a data URL from the computer */}
                         <img src={preview} alt="" className="h-auto w-full object-contain" />
-                        <motion.div
-                            className="pointer-events-none absolute start-0 end-0 z-20"
-                            style={{
-                                height: '3px',
-                                background: 'linear-gradient(90deg, transparent 0%, rgba(122,168,255,0.95) 50%, transparent 100%)',
-                                boxShadow: '0 0 14px 3px rgba(122,168,255,0.7)',
-                            }}
-                            animate={{ top: ['0%', '100%', '0%'] }}
-                            transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
-                        />
+                        {/* The new scan over the card, as on the computer (ScanOverlay). */}
+                        <ScanOverlay image={preview} />
                     </div>
                 </div>
             )}
             {id.state !== 'idle' && id.state !== 'done' && id.status && (
-                <div className="absolute start-16 end-16 bottom-16 z-20 text-center">
-                    <p className="rounded-lg bg-black/50 px-12 py-8 text-xs text-white">{id.status}</p>
+                <div className="absolute inset-x-0 bottom-8 z-20 flex justify-center px-12 text-center">
+                    {/* The same small frosted badge as the face check (2026-12-01). */}
+                    <p
+                        className="rz-frost rz-pill rad-12 text-center fz-12 leading-snug font-medium text-white"
+                        style={{ padding: '0.3125rem 0.625rem' }}
+                    >
+                        {id.status}
+                    </p>
                 </div>
             )}
         </div>

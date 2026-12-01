@@ -493,6 +493,27 @@ async function dewarpCapture(
     let outputWidth = Math.max(1, Math.round(Math.max(topWidth, bottomWidth)));
     let outputHeight = Math.max(1, Math.round(Math.max(leftHeight, rightHeight)));
 
+    /*
+     * ── The document's TRUE shape (2026-12-01) ──────────────────────────────
+     * The sides measured in the picture are foreshortened by perspective — most
+     * of all with the card held at an angle, or in portrait — so the flattened
+     * card came out a little stretched. Documents have fixed shapes: an ID card is
+     * 85.6 × 54 mm (1.586), a passport's data page about 125 × 88 mm (1.42). The
+     * output is snapped to the nearer one, keeping its longer side and its
+     * orientation; a shape far from both is left as measured.
+     */
+    {
+        const long = Math.max(outputWidth, outputHeight);
+        const short = Math.min(outputWidth, outputHeight);
+        const measured = long / short;
+        if (measured >= 1.2 && measured <= 1.95) {
+            const ratio = Math.abs(measured - 1.586) <= Math.abs(measured - 1.42) ? 1.586 : 1.42;
+            const fixedShort = Math.max(1, Math.round(long / ratio));
+            if (outputWidth >= outputHeight) outputHeight = fixedShort;
+            else outputWidth = fixedShort;
+        }
+    }
+
     if (maxOutputWidth && outputWidth > maxOutputWidth) {
         const scale = maxOutputWidth / outputWidth;
         outputWidth = Math.max(1, Math.round(outputWidth * scale));

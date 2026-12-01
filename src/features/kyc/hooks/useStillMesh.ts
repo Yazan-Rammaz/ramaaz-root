@@ -4,12 +4,7 @@ import { useEffect, useState } from 'react';
 
 import { CAPTURE_LIVE_MESH } from '@/features/kyc/config/capture';
 import { detectStill } from '@/features/kyc/hooks/useFaceLandmarker';
-import {
-    buildWeb,
-    ringOrder,
-    type Edges,
-    type Web,
-} from '@/features/kyc/services/faceMesh';
+import { buildTopology, loadContours, type Contours, type Topology } from '@/features/kyc/services/polyMesh';
 
 /**
  * The face in a PHOTOGRAPH, as a wireframe — found once and then kept.
@@ -34,16 +29,17 @@ import {
  */
 export interface StillMesh {
     /**
-     * The web spun onto the face — its own points, in the IMAGE's 0..1 space.
-     *
-     * The landmarks themselves are not kept: they were needed to find the
-     * face's outline and centre, and the web is built from those two things
-     * alone. Nothing downstream has any use for the other 470 points.
+     * The face's landmarks as x, y, z triples, x,y in the IMAGE's 0..1 space —
+     * the mesh is drawn on these (2026-12-01: the low-poly mesh, services/polyMesh).
      */
-    web: Web | null;
+    points: Float32Array | null;
+    /** The triangles built on them, once. */
+    topology: Topology | null;
+    /** The landmark sets the topology was built from (the eyes' glow uses them). */
+    contours: Contours | null;
     /** The image's own pixel size — what `coverCrop` needs. */
     natural: { w: number; h: number } | null;
-    /** True once both above are present and the web can be drawn. */
+    /** True once both above are present and the mesh can be drawn. */
     ready: boolean;
     /**
      * True once the attempt is OVER — with a mesh or without one.
@@ -58,9 +54,9 @@ export interface StillMesh {
     settled: boolean;
 }
 
-const PENDING: StillMesh = { web: null, natural: null, ready: false, settled: false };
+const PENDING: StillMesh = { points: null, topology: null, contours: null, natural: null, ready: false, settled: false };
 /** No mesh will come — no still, or the mesh switched off. */
-const NONE: StillMesh = { web: null, natural: null, ready: false, settled: true };
+const NONE: StillMesh = { points: null, topology: null, contours: null, natural: null, ready: false, settled: true };
 
 export function useStillMesh(src: string | null): StillMesh {
     /*
@@ -104,31 +100,27 @@ export function useStillMesh(src: string | null): StillMesh {
                 const landmarks = result?.faceLandmarks?.[0];
                 if (!landmarks?.length) return giveUp();
 
-                const points = new Float32Array(landmarks.length * 2);
+                const points = new Float32Array(landmarks.length * 3);
                 for (let i = 0; i < landmarks.length; i++) {
-                    points[i * 2] = landmarks[i].x;
-                    points[i * 2 + 1] = landmarks[i].y;
+                    points[i * 3] = landmarks[i].x;
+                    points[i * 3 + 1] = landmarks[i].y;
+                    points[i * 3 + 2] = landmarks[i].z;
                 }
 
-                /*
-                 * The outline comes from the module the model already loaded,
-                 * so this import is a cache hit rather than a download.
-                 */
-                const { FaceLandmarker } = await import('@mediapipe/tasks-vision');
+                // From the module the model already loaded — a cache hit.
+                const contours = await loadContours();
                 if (cancelled) return;
 
-                const web = buildWeb(
-                    points,
-                    ringOrder(FaceLandmarker.FACE_LANDMARKS_FACE_OVAL as Edges),
-                    CAPTURE_LIVE_MESH,
-                );
-                // No outline, no web. Same answer as no face: nothing is drawn
+                const topology = buildTopology(points, contours);
+                // No triangles, no mesh. Same answer as no face: nothing is drawn
                 // and the caller shows its fallback mark.
-                if (!web) return giveUp();
+                if (!topology) return giveUp();
 
                 setFound({
                     src,
-                    web,
+                    points,
+                    topology,
+                    contours,
                     natural: { w: image.naturalWidth, h: image.naturalHeight },
                     ready: true,
                     settled: true,

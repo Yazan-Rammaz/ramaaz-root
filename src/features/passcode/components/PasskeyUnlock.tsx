@@ -251,32 +251,8 @@ export function PasskeyUnlock({
              * matters — and may need the icon after an in-page re-lock.
              */
             if (live) setState('unlocking');
-            const startedAt = performance.now();
             const outcome = await ceremony('optional');
             if (!live) return;
-            /*
-             * The elapsed time is the tell, and it is the only one available.
-             *
-             * A refusal and a dismissal are the SAME outcome by design — a site
-             * may not learn whether a credential exists — so "dismissed" covers
-             * both "they tapped Cancel" and "the browser would not open it at
-             * all". The clock separates them: a human takes hundreds of
-             * milliseconds to read a sheet and decide, a refusal comes back
-             * almost instantly.
-             *
-             * If this reports a few milliseconds, the automatic prompt never
-             * appeared — Safari grants one gesture-free get() per navigation
-             * and this call is several seconds late, behind the splash. The
-             * icon is the recovery, and a tap on it carries the activation the
-             * automatic call lacked.
-             */
-            const ms = Math.round(performance.now() - startedAt);
-            console.info(
-                `[passkey] prompt on open: ${outcome} after ${ms}ms` +
-                    (outcome !== 'ok' && ms < 250
-                        ? ' — too fast to have been shown; the browser refused it'
-                        : ''),
-            );
             if (outcome === 'ok') {
                 onUnlocked();
                 return;
@@ -309,7 +285,6 @@ export function PasskeyUnlock({
             if (!(await isAutofillAvailable())) return;
             const offered = await ceremony('conditional');
             if (!live) return;
-            console.info(`[passkey] autofill offer: ${offered}`);
             if (offered === 'ok') onUnlocked();
         })();
 

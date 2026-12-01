@@ -311,7 +311,6 @@ function checkRpId(publicKey: Record<string, unknown>): void {
   const rpId = typeof rp?.id === "string" ? rp.id : publicKey.rpId;
   const host = window.location.hostname;
   if (typeof rpId !== "string") {
-    console.info(`[passkey] backend sent no RP ID; the browser will use ${host}`);
     return;
   }
   const ok = host === rpId || host.endsWith(`.${rpId}`);

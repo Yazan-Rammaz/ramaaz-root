@@ -26,7 +26,6 @@ export default function ContactSupportScreen() {
     ];
 
     useEffect(() => {
-        console.log(`idDocument: ${idDocument}`);
     }, [idDocument]);
     return (
         // `overflow-y-auto` is the floor under everything below: once the

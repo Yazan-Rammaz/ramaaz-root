@@ -682,34 +682,6 @@ export async function submitDeviceAction(
       credential,
     } satisfies DeviceRequest);
 
-    // The SHAPE of the final response, keys only.
-    //
-    // This is the one step that ends in tokens, and if they do not arrive where
-    // the schema expects them the sign-in dies at the last inch with "COMPLETED
-    // without issuing tokens" — after the passkey has been created and the
-    // server considers the account enrolled. Zod strips unknown keys, so the
-    // parsed object cannot show where they actually were; only the raw envelope
-    // can, and `tokens` nested vs `access_token` at the top level are both
-    // shapes this backend uses on different endpoints.
-    //
-    // KEYS ONLY, never values: this object carries the access and refresh
-    // tokens themselves, and a log is exactly where they must not appear.
-    if (raw && typeof raw === "object") {
-      const top = Object.keys(raw as Record<string, unknown>);
-      const tokens = (raw as { tokens?: unknown }).tokens;
-      console.log(
-        "[auth] /auth/device response shape:",
-        JSON.stringify({
-          keys: top,
-          tokensType: tokens === undefined ? "absent" : typeof tokens,
-          tokenKeys:
-            tokens && typeof tokens === "object"
-              ? Object.keys(tokens as Record<string, unknown>)
-              : undefined,
-        }),
-      );
-    }
-
     result = stepResponseSchema.parse(raw);
   } catch (error) {
     if (error instanceof z.ZodError) {

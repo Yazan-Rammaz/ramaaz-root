@@ -1,6 +1,5 @@
 'use client';
 
-import { traceFaceStartup } from '@/features/kyc/debug/startupTrace';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslations } from 'next-intl';
 import { ThemeProvider, createTheme } from '@aws-amplify/ui-react';
@@ -20,6 +19,9 @@ import {
     GLASS_VARS,
 } from '@/features/kyc/config/capture';
 import { FaceMesh } from '@/features/kyc/components/FaceMesh';
+import { AiMatchMeter } from '@/features/kyc/components/AiMatchMeter';
+import { remoteZoom } from '@/features/kyc/handoff/remoteZoom';
+import { glideZoom, type ZoomGlider } from '@/features/kyc/handoff/zoomGlide';
 import { useLivePreview } from '@/features/kyc/hooks/useLivePreview';
 import {
     judgeFaceFrame,
@@ -376,6 +378,12 @@ type Credentials = {
     expiration?: Date;
 };
 
+/** The picture's blur on the computer while the phone's camera is used (px). */
+const HANDOFF_BLUR = 12;
+
+/** How long a face may be gone after the match before the attempt is abandoned (ms). */
+const FACE_ABANDON_MS = 1000;
+
 export function LivenessCamera({
     sessionId,
     region,
@@ -383,6 +391,7 @@ export function LivenessCamera({
     onAnalysisComplete,
     onStreamEnded,
     onStreamStopped,
+    onFaceLost,
     onCameraLive,
     onFaceMetrics,
     onFrameQuality,
@@ -450,6 +459,13 @@ export function LivenessCamera({
      * the second is only better lit.
      */
     onStreamStopped?: (rawStill: string | null) => void;
+    /**
+     * The face LEFT the frame after it had matched, before the capture
+     * (2026-12-01). The attempt is abandoned here — nothing is captured or sent —
+     * and the host starts a fresh one. Without this, moving the camera away
+     * during AWS's hold captured an empty frame and sent it to be checked.
+     */
+    onFaceLost?: () => void;
     /**
      * The camera is now showing a picture — fired once, on the first frame with
      * real dimensions.
@@ -519,6 +535,38 @@ export function LivenessCamera({
      * copy underneath, untouched. Its own stream, like every relay request.
      */
     const [rawPreview, setRawPreview] = useState<MediaStream | null>(null);
+    /** A face on the camera now — the glass fades in around it (FaceMesh `onFace`). */
+    const [faceOn, setFaceOn] = useState(false);
+    /*
+     * The same, for the loops: whether a face is here, whether the mesh has ever
+     * found one (if its model never loaded, nothing here may act on its silence),
+     * and since when it has been gone. See `onFaceLost`.
+     */
+    const faceOnRef = useRef(false);
+    const faceEverRef = useRef(false);
+    const faceGoneAtRef = useRef(0);
+    /** This attempt was abandoned for a lost face: nothing more is handed over. */
+    const faceAbortedRef = useRef(false);
+    const faceLostRef = useRef(onFaceLost);
+    useEffect(() => {
+        faceLostRef.current = onFaceLost;
+    }, [onFaceLost]);
+    const handleFace = useCallback((present: boolean) => {
+        setFaceOn(present);
+        faceOnRef.current = present;
+        if (present) {
+            faceEverRef.current = true;
+            faceGoneAtRef.current = 0;
+        } else {
+            faceGoneAtRef.current = performance.now();
+        }
+    }, []);
+    /** Abandon this attempt for a lost face — once. */
+    const abandonForFace = useCallback(() => {
+        if (faceAbortedRef.current) return;
+        faceAbortedRef.current = true;
+        faceLostRef.current?.();
+    }, []);
     const rawPreviewRef = useRef<MediaStream | null>(null);
     useEffect(() => {
         const look = () => {
@@ -616,6 +664,15 @@ export function LivenessCamera({
      * viewfinder's zoom lets go.
      */
     const matchRef = useRef(0);
+    /** AWS's match bar is on screen — the AI meter shows only while it is. */
+    const barOnRef = useRef(false);
+    /**
+     * The face has MATCHED (2026-12-01) — the meter then shows full. AWS can lock
+     * without its bar reaching 100 (`isFaceMatchedClosely`), and it removes the
+     * bar the moment it locks, so read from the bar alone the meter stopped short
+     * and faded out part-filled at the capture.
+     */
+    const matchedRef = useRef(false);
 
     /**
      * What AWS is currently ASKING the person to do: come closer, or move away.
@@ -630,14 +687,34 @@ export function LivenessCamera({
      * too bright — says nothing about distance and leaves the zoom alone.
      */
     const hintTextRef = useRef({ closer: '', away: '', hold: '', gone: '' });
+
+    /*
+     * ── Distance: the camera's job when it CAN do it (2026-12-01) ────────────
+     * AWS's distance hints read "Adjusting the camera…" while the zoom can move
+     * the way AWS wants — in for "closer", out for "back" — and the zoom does it.
+     * When it cannot, the person is told the real thing, because only they can:
+     *   - "back" at the camera's widest view: there is no zooming out from 1x;
+     *   - a camera with no zoom at all — most phones' FRONT cameras, the one the
+     *     face step uses — and iPhone Safari, which lets no page zoom.
+     * Hiding the instruction there left people reading "Adjusting the camera…"
+     * while nothing happened.
+     *
+     * The two "Adjusting" strings LOOK the same but end in different zero-width
+     * characters: the zoom controller tells "closer" from "back" by reading the
+     * hint on screen (hintTextRef), and must still be able to.
+     */
+    const [zoomCan, setZoomCan] = useState({ in: false, out: false });
+    const zoomCanRef = useRef(zoomCan);
+    const closerText = zoomCan.in ? `${t('faceAdjusting')}​` : t('faceTooFar');
+    const awayText = zoomCan.out ? `${t('faceAdjusting')}‌` : t('faceTooClose');
     useEffect(() => {
         hintTextRef.current = {
-            closer: t('faceTooFar'),
-            away: t('faceTooClose'),
+            closer: closerText,
+            away: awayText,
             hold: t('faceHold'),
             gone: t('faceNoFace'),
         };
-    }, [t]);
+    }, [t, closerText, awayText]);
 
     /**
      * The camera zoom controller's state. See `CAPTURE_CAMERA_ZOOM`.
@@ -669,6 +746,17 @@ export function LivenessCamera({
      * too, with nothing on screen to explain it.
      */
     const zoomTrackRef = useRef<MediaStreamTrack | null>(null);
+    /**
+     * Set while the zoom being driven is the PHONE's (a hand-off: the track here
+     * is a relayed copy, which cannot zoom). Targets go to the phone, which glides
+     * to them — see `remoteZoom`.
+     */
+    const zoomRemoteRef = useRef<((value: number) => void) | null>(null);
+    /**
+     * This camera's own zoom, GLIDING to each target (zoomGlide) — a phone using
+     * its camera directly zooms as smoothly as one over a hand-off (2026-12-01).
+     */
+    const zoomGliderRef = useRef<ZoomGlider | null>(null);
 
     /**
      * When the camera may be announced live (lifting the black standby cover):
@@ -711,7 +799,6 @@ export function LivenessCamera({
             // The mesh's first result: its startup stall is over — see liveGate.
             const gate = liveGate.current;
             if (!gate.mesh) {
-                traceFaceStartup('mesh found the face (first result)');
                 gate.mesh = true;
                 gate.announce();
             }
@@ -998,6 +1085,15 @@ export function LivenessCamera({
             const track = zoomTrackRef.current;
             const range = zoomRef.current.range;
             zoomTrackRef.current = null;
+            // The phone's camera, over a hand-off: it glides back to where it started.
+            zoomGliderRef.current?.stop();
+            zoomGliderRef.current = null;
+            const sendRemote = zoomRemoteRef.current;
+            zoomRemoteRef.current = null;
+            if (sendRemote) {
+                sendRemote(zoomRef.current.start);
+                return;
+            }
             if (!track || !range) return;
             void track
                 .applyConstraints({
@@ -1124,7 +1220,6 @@ export function LivenessCamera({
     const announcedLive = useRef(false);
     const sayLive = useCallback(() => {
         if (announcedLive.current) return;
-        traceFaceStartup('cover lifted — AWS camera shown');
         announcedLive.current = true;
         cameraLiveRef.current?.();
     }, []);
@@ -1148,7 +1243,6 @@ export function LivenessCamera({
     const pictureReady = useCallback(() => {
         const gate = liveGate.current;
         if (gate.picture) return;
-        traceFaceStartup('AWS camera picture covers the frame');
         gate.picture = true;
         gate.announce();
         if (!gate.mesh) {
@@ -1530,7 +1624,6 @@ export function LivenessCamera({
 
                 if (glassModeRef.current && frameRef.current) {
                     frameRef.current.dataset.glass = glassModeRef.current;
-                    console.log(`[glass] using the ${glassModeRef.current} pane`);
                 }
             }
 
@@ -1625,6 +1718,7 @@ export function LivenessCamera({
             const barEl = (frameRef.current ?? document).querySelector(
                 '.amplify-liveness-match-indicator__bar',
             );
+            barOnRef.current = !!barEl;
             if (barEl) {
                 if (!sawBarRef.current) {
                     sawBarRef.current = true;
@@ -1666,6 +1760,35 @@ export function LivenessCamera({
                 '.amplify-liveness-toast__message div[aria-label]',
             );
             const hint = hintEl?.textContent?.trim() ?? '';
+
+            // Matched — the same three signals the zoom release uses: the bar gone
+            // after it was seen, the bar full, or "hold" with the bar well along.
+            if (
+                sawBarRef.current &&
+                (!barEl ||
+                    matchRef.current >= CAPTURE_CAMERA_ZOOM.lockAt ||
+                    (!!hintTextRef.current.hold &&
+                        hint === hintTextRef.current.hold &&
+                        matchRef.current >= CAPTURE_CAMERA_ZOOM.holdAt))
+            ) {
+                matchedRef.current = true;
+            }
+
+            /*
+             * Matched, and the face has since LEFT the frame (2026-12-01): give up on
+             * this attempt rather than let AWS capture an empty frame and check it.
+             * FACE_ABANDON_MS on top of the mesh's own grace, because the freshness
+             * light flashes can hide a face from the mesh for a moment.
+             */
+            if (
+                matchedRef.current &&
+                faceEverRef.current &&
+                !faceOnRef.current &&
+                faceGoneAtRef.current > 0 &&
+                performance.now() - faceGoneAtRef.current > FACE_ABANDON_MS
+            ) {
+                abandonForFace();
+            }
 
             /*
              * ── The CAMERA's zoom ───────────────────────────────────────────
@@ -1735,10 +1858,33 @@ export function LivenessCamera({
                             z.value = settings.zoom ?? z.range.min;
                             z.start = z.value;
                             z.desired = z.value;
-                        } else {
-                            console.log(
-                                '[zoom] camera exposes no zoom capability — leaving it alone',
+                            zoomGliderRef.current?.stop();
+                            zoomGliderRef.current = glideZoom(
+                                track,
+                                { min: z.range.min, max: z.range.max, step: z.range.step || 0.01, value: z.value },
+                                160,
+                                // Advertised zoom and refused it: give up for this check.
+                                () => {
+                                    z.range = null;
+                                },
                             );
+                        }
+                    }
+
+                    /*
+                     * No zoom on this track — over a hand-off it is a relayed copy —
+                     * but the PHONE's camera may have one (2026-12-01). Its range
+                     * can arrive a moment after the first check, so it is looked
+                     * for until found.
+                     */
+                    if (!z.range && !zoomRemoteRef.current) {
+                        const remote = remoteZoom();
+                        if (remote) {
+                            zoomRemoteRef.current = remote.set;
+                            z.range = remote.range;
+                            z.value = remote.value;
+                            z.start = remote.value;
+                            z.desired = remote.value;
                         }
                     }
 
@@ -1759,9 +1905,6 @@ export function LivenessCamera({
                         );
                         const clamp = (v: number) =>
                             Math.min(Math.max(v, range.min), ceiling);
-                        const flip = () => {
-                            z.dir = z.dir === 1 ? -1 : 1;
-                        };
 
                         /*
                          * ── Has the match locked? ───────────────────────────
@@ -1840,9 +1983,6 @@ export function LivenessCamera({
                                     z.start +
                                         (z.desired - z.start) * CAPTURE_CAMERA_ZOOM.releaseTo,
                                 );
-                                console.log(
-                                    `[zoom] match locked at ${(z.desired / range.min).toFixed(2)}x — back to ${(z.target / range.min).toFixed(2)}x`,
-                                );
                             }
                             z.desired = z.target;
                         } else if (faceGone) {
@@ -1869,61 +2009,56 @@ export function LivenessCamera({
                             z.released = false;
                             z.dir = 1;
                             z.lastBar = -1;
-                            z.desired = Math.max(
-                                range.min,
-                                z.desired / (1 + CAPTURE_CAMERA_ZOOM.maxStep),
-                            );
+                            // Straight back to where the camera started, in one move —
+                            // the phone glides there smoothly (2026-12-01). It stepped
+                            // down a little each tick before.
+                            z.desired = z.start;
                         } else {
                             // Back under live control — a face returned, or the
                             // match came undone before recording finished.
                             z.target = null;
 
                             /*
-                             * ── Follow AWS, then feel for the rest ──────────
+                             * ── Only when AWS asks (2026-12-01) ─────────────
                              *
-                             * When the SDK says "closer" or "away" it has
-                             * decided something about distance and the camera
-                             * does as it is told. Overruling that with our own
-                             * reading of the bar is how a zoom ends up pulling
-                             * against the sentence on screen — the failure the
-                             * DISPLAY zoom was turned off for.
+                             * In for "closer", out for "back", and otherwise
+                             * HOLD. It used to feel its way on the bar while the
+                             * hint was neutral, keeping on zooming in — so a face
+                             * already too close got zoomed in further before AWS
+                             * said so, and the "back" that followed only undid
+                             * that creep while the hint read "Adjusting the
+                             * camera…". Now a face too close at the start is told
+                             * "Move back slightly" at once (see `zoomCan`).
                              *
-                             * When it says anything else, the bar is the only
-                             * signal, and this hill climbs: keep going the way
-                             * that helped, turn around when it stops helping.
-                             */
-                            if (!!closer && hint === closer) z.dir = 1;
-                            else if (!!away && hint === away) z.dir = -1;
-                            else if (
-                                z.lastBar >= 0 &&
-                                bar < z.lastBar - CAPTURE_CAMERA_ZOOM.backOff
-                            ) {
-                                flip();
-                            }
-
-                            /*
                              * ⚠️ ONE FIXED SMALL STEP, deliberately. A faster,
                              * tapering step (up to 16%, then 12%) was tried on
                              * 2026-10-03 and overshot: AWS's hint and bar lag
                              * the stream, so big steps stacked on a stale
-                             * "closer". 4% every `stepMs` is the version that
-                             * landed exactly on the oval with no "move closer"
-                             * left for the person — slower, and right.
+                             * "closer". 4% every `stepMs` — and the camera glides
+                             * between them (zoomGlide).
                              */
                             const { maxStep } = CAPTURE_CAMERA_ZOOM;
-                            const next = z.dir === 1 ? z.desired * (1 + maxStep) : z.desired / (1 + maxStep);
-                            /*
-                             * Hitting either end turns the loop around. Left to
-                             * itself it would keep asking for a value the clamp
-                             * rejects, the applied zoom would never change, and
-                             * it would sit at the stop doing nothing.
-                             */
-                            if (clamp(next) !== next) flip();
-                            z.desired = clamp(next);
+                            if (!!closer && hint === closer) {
+                                z.dir = 1;
+                                z.desired = clamp(z.desired * (1 + maxStep));
+                            } else if (!!away && hint === away) {
+                                z.dir = -1;
+                                z.desired = clamp(z.desired / (1 + maxStep));
+                            }
                         }
 
                         z.desired = clamp(z.desired);
                         z.lastBar = bar;
+
+                        // Which ways the zoom can still go — decides which distance hint
+                        // is "Adjusting the camera…" and which is the real instruction.
+                        const step = range.step || 0.01;
+                        const can = { in: z.desired < ceiling - step, out: z.desired > range.min + step };
+                        if (can.in !== zoomCanRef.current.in || can.out !== zoomCanRef.current.out) {
+                            zoomCanRef.current = can;
+                            setZoomCan(can);
+                        }
+
 
                         /*
                          * ⚠️ ROUNDED TO THE DEVICE'S GRID ONLY HERE.
@@ -1946,7 +2081,19 @@ export function LivenessCamera({
                             z.at = tick;
                             z.busy = true;
                             const applied = want;
-                            void track
+                            const sendRemote = zoomRemoteRef.current;
+                            const glider = zoomGliderRef.current;
+                            if (sendRemote) {
+                                // The phone glides there itself; nothing to wait for.
+                                sendRemote(applied);
+                                z.value = applied;
+                                z.busy = false;
+                            } else if (glider) {
+                                // This camera glides there (zoomGlide) — no jump.
+                                glider.setTarget(applied);
+                                z.value = applied;
+                                z.busy = false;
+                            } else void track
                                 .applyConstraints({
                                     advanced: [
                                         { zoom: applied } as MediaTrackConstraintSet,
@@ -1970,9 +2117,6 @@ export function LivenessCamera({
                                             : 'out';
                                     if (phase !== z.said) {
                                         z.said = phase;
-                                        console.log(
-                                            `[zoom] ${phase} — ${(applied / range.min).toFixed(2)}x, bar ${(bar * 100) | 0}%`,
-                                        );
                                     }
                                 })
                                 .catch(() => {
@@ -1984,9 +2128,6 @@ export function LivenessCamera({
                                      * device that has already said no.
                                      */
                                     z.range = null;
-                                    console.log(
-                                        '[zoom] camera refused applyConstraints — giving up',
-                                    );
                                 });
                         }
 
@@ -2106,7 +2247,10 @@ export function LivenessCamera({
                  * straight over. The processed version follows and replaces it.
                  */
                 if (frameRef.current) frameRef.current.dataset.stream = 'ended';
-                try {
+                // No face at the moment of capture: nothing is handed over to be
+                // checked — the attempt is abandoned instead (onFaceLost).
+                if (faceEverRef.current && !faceOnRef.current) abandonForFace();
+                if (!faceAbortedRef.current) try {
                     const raw = bestFrame.current?.canvas;
                     streamStoppedRef.current?.(
                         raw?.width ? raw.toDataURL('image/jpeg', 0.85) : null,
@@ -2119,9 +2263,6 @@ export function LivenessCamera({
                 // One line, once per check. The signal that fired is the first
                 // thing worth knowing if this ever mistimes again, and there is
                 // no other way to see it from outside.
-                console.log(
-                    `[liveness] stream ended — fadeOut:${fadedOut} recording:${recording} loader:${checkingOverlay} video:${!!video?.videoWidth} stalled:${stalled}`,
-                );
 
                 /*
                  * Produce the photograph NOW, and hand it over with the event.
@@ -2152,21 +2293,7 @@ export function LivenessCamera({
                 void (async () => {
                     const canvas = bestFrame.current?.canvas;
                     const usable = canvas?.width && frameHasContent(canvas);
-                    const processAt = Date.now();
                     producedRef.current = usable ? await processFrame(canvas) : null;
-                    console.log(`[liveness] processFrame took ${Date.now() - processAt}ms`);
-                    // One line per check. If the verdict ever renders over
-                    // black again, this says whether the camera had a picture
-                    // to give — which is the fork the last three fixes were
-                    // guessing at from the outside.
-                    console.log(
-                        `[liveness] handover — kept:${!!canvas} usable:${!!usable} produced:${!!producedRef.current}` +
-                            // The size of the photograph that the commit has to
-                            // upload. `commit settled` is measured against this
-                            // number more than anything else: it is base64, so
-                            // the bytes on the wire are another third again.
-                            ` bytes:${Math.round((producedRef.current?.storedBytes ?? 0) / 1024)}KB`,
-                    );
 
                     /*
                      * ⚠️ Only hand over if there is something to hand over.
@@ -2183,7 +2310,7 @@ export function LivenessCamera({
                      * `onAnalysisComplete`. Dull, and honest.
                      */
                     if (producedRef.current) {
-                        streamEndedRef.current?.(producedRef.current);
+                        if (!faceAbortedRef.current) streamEndedRef.current?.(producedRef.current);
                     } else {
                         // Let it be retried on a later tick rather than sealing
                         // the handover off after one empty attempt.
@@ -2339,8 +2466,8 @@ export function LivenessCamera({
         // stable for the component's life — listing it changes nothing at
         // runtime and keeps the rule satisfied honestly rather than by
         // suppressing it. The effect must not re-run: it owns the interval and
-        // the double-buffered canvases.
-    }, [pictureReady]);
+        // the double-buffered canvases. `abandonForFace` is the same.
+    }, [pictureReady, abandonForFace]);
 
     return (
         <div
@@ -2354,6 +2481,7 @@ export function LivenessCamera({
             data-live={live.active ? 'on' : undefined}
             // The phone's raw video is the picture (see rawPreview).
             data-raw={rawPreview ? 'on' : undefined}
+            data-face={faceOn ? 'on' : undefined}
         >
             {rawPreview && (
                 <video
@@ -2368,6 +2496,9 @@ export function LivenessCamera({
                     muted
                     playsInline
                     className={`rz-live-raw pointer-events-none absolute inset-0 h-full w-full object-cover ${MIRROR_CLASS}`}
+                    // Blurred on the computer during a hand-off: the person is looking at
+                    // their phone, which draws the check; this screen only shows it is running.
+                    style={{ filter: `blur(${HANDOFF_BLUR}px)` }}
                 />
             )}
             {/*
@@ -2382,12 +2513,15 @@ export function LivenessCamera({
                 ref={liveCanvasRef}
                 aria-hidden
                 className="rz-live-canvas pointer-events-none absolute inset-0 h-full w-full object-cover"
+                style={rawPreview ? { filter: `blur(${HANDOFF_BLUR}px)` } : undefined}
             />
 
             {/* The live glass. Rendered only when switched on, so turning it
                 off mounts nothing rather than leaving an invisible video
                 decoding a second copy of the stream. */}
-            {CAPTURE_LIVE_GLASS.enabled && (
+            {/* Neither the glass nor the mesh over a hand-off (2026-12-01): the phone
+                draws both, and this screen shows the picture blurred instead. */}
+            {CAPTURE_LIVE_GLASS.enabled && !rawPreview && (
                 <>
                     {/*
                       TWO PANES, one shown. Which technique this browser can
@@ -2418,13 +2552,28 @@ export function LivenessCamera({
                 on the FACE, which is the one part the glass deliberately leaves
                 clear, so putting it under the pane would hide it exactly where
                 it is meant to be. */}
+            {/* Over a hand-off too, but HIDDEN: it is not drawn there (the phone
+                draws it), only kept watching for the face — see `onFaceLost`. */}
             {meshOn && (
                 <FaceMesh
                     videoRef={videoElRef}
                     canvasRef={meshCanvasRef}
                     matchRef={matchRef}
                     onBounds={handleMeshBounds}
-                    hidden={meshHidden}
+                    onFace={handleFace}
+                    hidden={meshHidden || !!rawPreview}
+                />
+            )}
+
+            {/* The match, as the AI meter — AWS's own bar is hidden (liveness.css).
+                Not over a hand-off: the picture here is blurred and the PHONE shows
+                the ring, where the person is looking (2026-12-01). */}
+            {!rawPreview && (
+                // Only while a face is in the frame (`faceOn`, from the mesh).
+                <AiMatchMeter
+                    read={() =>
+                        !faceOn ? null : matchedRef.current ? 1 : barOnRef.current ? matchRef.current : null
+                    }
                 />
             )}
 
@@ -2464,12 +2613,13 @@ export function LivenessCamera({
                         hintTooManyFacesText: t('faceMultiple'),
                         hintFaceDetectedText: t('faceHold'),
                         hintCanNotIdentifyText: t('faceNoFace'),
-                        hintTooCloseText: t('faceTooClose'),
-                        hintTooFarText: t('faceTooFar'),
+                        // Distance: "Adjusting the camera…" when the zoom can do it — see closerText.
+                        hintTooCloseText: awayText,
+                        hintTooFarText: closerText,
                         // AWS's screen-reader line for the oval bar ("50% completed. Keep moving
                         // closer.") sits inside the hint, so it reached the phone as a long
                         // two-line hint (2026-11-24). Our own short line instead, translated.
-                        hintMatchIndicatorText: t('faceTooFar'),
+                        hintMatchIndicatorText: closerText,
                         hintConnectingText: t('faceLoading'),
                         hintVerifyingText: t('faceChecking'),
                         hintCheckCompleteText: t('faceChecking'),
@@ -2491,11 +2641,6 @@ export function LivenessCamera({
                         // there is a result to fetch. Nothing of ours runs
                         // between those two points, so this number is the floor
                         // on how soon /reverify/verify can be called.
-                        console.log(
-                            `[liveness] AWS analysis took ${
-                                Date.now() - streamEndAtRef.current
-                            }ms after stream end`,
-                        );
                         /*
                          * The kept frame, through the look pipeline.
                          *

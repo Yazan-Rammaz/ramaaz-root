@@ -307,7 +307,9 @@ export function LivenessVerdict({
                         Keyed by phase so the verdict animations replay from
                         their first frame on every transition rather than being
                         skipped because the element already existed. */}
-                    <VerdictMark key={phase} phase={phase} glyph={mesh.settled && !mesh.ready} />
+                    {/* No Face ID glyph, ever — not even as a fallback when no mesh could be built
+                        (2026-12-01): the mesh is the only mark. */}
+                    <VerdictMark key={phase} phase={phase} glyph={false} />
                 </>
             )}
 

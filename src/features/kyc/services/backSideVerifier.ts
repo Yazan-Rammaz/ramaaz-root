@@ -144,7 +144,6 @@ export function verifyBackMatchesFront(
     const frontIso = countryCode(frontData);
     const backIso = countryCode(backExtracted);
     if (frontIso && backIso && frontIso !== backIso) {
-        console.log(`[backSideVerifier] decision: country ${frontIso} front vs ${backIso} back → REJECT`);
         return {
             verified: false,
             reason: 'This is the back of a different ID. Please use the back of the same document.',
@@ -172,17 +171,10 @@ export function verifyBackMatchesFront(
 
     // ── Debug log: which fields each side had — never the values, which are
     // national numbers and names, in a console anything on the page can read.
-    console.log(
-        '[backSideVerifier] cross-side comparison: ' +
-        `nationalNumber front=${frontNatNum ? 'yes' : 'no'} back=${backNatNum ? 'yes' : 'no'} · ` +
-        `documentNumber front=${frontDocNum ? 'yes' : 'no'} back=${backDocNum ? 'yes' : 'no'} · ` +
-        `lastName front=${frontLastName ? 'yes' : 'no'} back=${backLastName ? 'yes' : 'no'}`
-    );
 
     if (backNatNum.length >= 8 && frontNatNum.length >= 8) {
         const match =
             backNatNum === frontNatNum || levenshtein(backNatNum, frontNatNum) <= 1;
-        console.log(`[backSideVerifier] decision: nationalNumber → ${match ? 'ACCEPT' : 'REJECT'}`);
         return match
             ? { verified: true }
             : {
@@ -194,7 +186,6 @@ export function verifyBackMatchesFront(
     if (backDocNum.length >= 6 && frontDocNum.length >= 6) {
         const match =
             backDocNum === frontDocNum || levenshtein(backDocNum, frontDocNum) <= 1;
-        console.log(`[backSideVerifier] decision: documentNumber → ${match ? 'ACCEPT' : 'REJECT'}`);
         return match
             ? { verified: true }
             : {
@@ -206,7 +197,6 @@ export function verifyBackMatchesFront(
     if (backLastName.length >= 2 && frontLastName.length >= 2) {
         const match =
             backLastName === frontLastName || levenshtein(backLastName, frontLastName) <= 1;
-        console.log(`[backSideVerifier] decision: lastName → ${match ? 'ACCEPT' : 'REJECT'}`);
         return match
             ? { verified: true }
             : {
@@ -215,6 +205,5 @@ export function verifyBackMatchesFront(
               };
     }
 
-    console.log('[backSideVerifier] decision: nothing to compare → ACCEPT (unverifiable)');
     return { verified: true };
 }
