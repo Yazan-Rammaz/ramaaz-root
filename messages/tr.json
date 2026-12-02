@@ -132,7 +132,9 @@
         "handoffTip3": "Telefonunuzda kameraya izin verin",
         "handoffTip4": "Bitene kadar o sayfayı açık tutun",
         "handoffNewCode": "Yeni kod",
-        "handoffFailed": "Kod oluşturulamadı. Tekrar deneyin."
+        "handoffFailed": "Kod oluşturulamadı. Tekrar deneyin.",
+        "handoffLinkFailed": "Telefonunuz bu bilgisayara bağlanamadı. İki cihazda da aynı Wi-Fi’yi kullanın, VPN’i kapatın ve tekrar deneyin.",
+        "phoneUnreachable": "Bilgisayarınıza bağlanılamadı. İki cihazda da aynı Wi-Fi’yi kullanın, VPN’i kapatın ve yeni kodu tarayın."
     },
     "passcode": {
         "title": "Şifre Belirle !",

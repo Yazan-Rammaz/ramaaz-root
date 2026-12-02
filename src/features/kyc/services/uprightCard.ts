@@ -1,4 +1,4 @@
-import { detectStill } from '@/features/kyc/hooks/useFaceLandmarker';
+import { detectStill, landmarkerReady } from '@/features/kyc/hooks/useFaceLandmarker';
 
 /**
  * The captured card, turned the right way up (2026-12-01).
@@ -16,6 +16,15 @@ import { detectStill } from '@/features/kyc/hooks/useFaceLandmarker';
  *   3. with no face to go by (the back), the landscape turn alone is used.
  *
  * Never throws: on any failure the original image comes back unchanged.
+ *
+ * ⚠️ Cheap on purpose (2026-12-02). It sits between the capture and the check,
+ * on the main thread, and it used to run the face model on EVERY front capture —
+ * loading it first (≈15MB) when the ID came before the face check. Over a
+ * hand-off that froze the computer for seconds after the shot, and the phone
+ * with it. Now a landscape crop is used as it is (the usual case: no work at
+ * all), and the face only decides a portrait crop's turn when the model is
+ * ALREADY loaded; otherwise the quarter turn alone. The backend's own crop,
+ * which the slots show, is upright either way.
  */
 export async function uprightCard(dataUrl: string, expectFace: boolean): Promise<string> {
     try {
@@ -23,7 +32,8 @@ export async function uprightCard(dataUrl: string, expectFace: boolean): Promise
         const portrait = img.naturalHeight > img.naturalWidth;
         // Quarter turns to try, best guess first.
         const candidates = portrait ? [90, 270] : [0, 180];
-        if (!expectFace) return candidates[0] === 0 ? dataUrl : rotate(img, candidates[0]);
+        if (!portrait) return dataUrl;
+        if (!expectFace || !landmarkerReady()) return rotate(img, candidates[0]);
 
         for (const turn of candidates) {
             const url = turn === 0 ? dataUrl : rotate(img, turn);
@@ -62,7 +72,7 @@ function rotate(img: HTMLImageElement, turn: number): string {
 
 /** A face in the picture, the right way up: its eyes above its mouth. */
 async function hasUprightFace(img: HTMLImageElement): Promise<boolean> {
-    const face = (await detectStill(img, 4000))?.faceLandmarks?.[0];
+    const face = (await detectStill(img, 500))?.faceLandmarks?.[0];
     if (!face?.length) return false;
     // MediaPipe face mesh: 33 / 263 are the outer eye corners, 13 / 14 the lips.
     const eyes = (face[33].y + face[263].y) / 2;

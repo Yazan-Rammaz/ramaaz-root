@@ -15,6 +15,7 @@ import { HandoffQr } from './HandoffQr';
 import { useTranslations } from 'next-intl';
 import { FormError } from '@/components/ui/FormError';
 import {
+    LINK_FAILED,
     type IdMirror,
     type PhoneStage,
     useCameraHandoff,
@@ -325,14 +326,15 @@ export function CameraHandoffPanel({
             idTimerRef.current = null;
             const json = latestIdRef.current;
             if (!json || json === lastIdRef.current) return;
-            lastIdRef.current = json;
             idSentAtRef.current = performance.now();
             const msg = JSON.parse(json) as IdMirror;
             // Corners arrive in the video's pixels: as fractions of it, the phone can
             // place them on its own frame (the same stream, a different screen).
             const v = frameEl?.querySelector('video');
             msg.corners = msg.corners && v?.videoWidth ? msg.corners.map(([x, y]) => [x / v.videoWidth, y / v.videoHeight]) : null;
-            sendId(msg);
+            // Not sent (the channel backed up)? Tried again on the next beat.
+            if (sendId(msg)) lastIdRef.current = json;
+            else idTimerRef.current = window.setTimeout(flush, ID_SEND_MS);
         };
         const wait = ID_SEND_MS - (performance.now() - idSentAtRef.current);
         if (wait <= 0) flush();
@@ -353,13 +355,15 @@ export function CameraHandoffPanel({
         }
         const img = new Image();
         img.onload = () => {
-            const scale = Math.min(1, 480 / img.width);
+            // 360px, quality 0.6: one small message (~15KB), not a long one that
+            // the unreliable channel drops whole if any piece of it is lost.
+            const scale = Math.min(1, 360 / img.width);
             const c = document.createElement('canvas');
             c.width = Math.round(img.width * scale);
             c.height = Math.round(img.height * scale);
             c.getContext('2d')?.drawImage(img, 0, 0, c.width, c.height);
             try {
-                sendIdPreview(c.toDataURL('image/jpeg', 0.7));
+                sendIdPreview(c.toDataURL('image/jpeg', 0.6));
             } catch {
                 /* the phone keeps its live picture */
             }
@@ -487,7 +491,10 @@ export function CameraHandoffPanel({
                           <>
                               {/* Stays until a new code is started — no hideAfterMs. The
                                   cause is in the console ([handoff] failed). */}
-                              <FormError message={error ? t('handoffFailed') : null} className="max-w-300 font-medium" />
+                              <FormError
+                                  message={error ? t(error === LINK_FAILED ? 'handoffLinkFailed' : 'handoffFailed') : null}
+                                  className="max-w-300 font-medium"
+                              />
                               <button
                                   type="button"
                                   onClick={() => void start(facing)}

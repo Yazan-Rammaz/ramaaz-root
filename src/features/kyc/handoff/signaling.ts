@@ -48,7 +48,10 @@ export async function waitForSdp(
     role: SignalRole,
     signal: AbortSignal,
     intervalMs = 700,
+    /** Once, when the relay says the phone has opened the code (202) but not answered yet. */
+    onSeen?: () => void,
 ): Promise<string> {
+    let seen = false;
     for (;;) {
         if (signal.aborted) throw new DOMException('aborted', 'AbortError');
 
@@ -61,7 +64,11 @@ export async function waitForSdp(
             expired.name = 'RoomExpired';
             throw expired;
         }
-        if (res.status !== 204) throw new Error(`Hand-off failed (${res.status})`);
+        if (res.status === 202 && !seen) {
+            seen = true;
+            onSeen?.();
+        }
+        if (res.status !== 204 && res.status !== 202) throw new Error(`Hand-off failed (${res.status})`);
 
         await new Promise((r) => setTimeout(r, intervalMs));
     }

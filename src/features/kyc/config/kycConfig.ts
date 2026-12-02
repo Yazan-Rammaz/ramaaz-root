@@ -135,7 +135,7 @@ export const idConfig = {
          * Raise it to accept sloppier framing, lower it to demand tighter
          * centring. Above ~0.35 it stops meaningfully filtering.
          */
-        maxCenterOffset: 0.22,
+        maxCenterOffset: 0.3,
     },
 
     // ── Moiré / photo-of-screen detection ────────────────────────────────────

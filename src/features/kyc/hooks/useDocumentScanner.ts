@@ -308,7 +308,8 @@ export function useDocumentScanner(
                         distanceBetweenPoints(points[3], rawCornersRef.current[3]),
                     );
                     const cardWidth = Math.max(distanceBetweenPoints(points[0], points[1]), distanceBetweenPoints(points[3], points[2]));
-                    const limit = Math.max(18, cardWidth * (stableRef.current ? 0.09 : 0.05));
+                    // 2026-12-02: 8% / 14% (was 5% / 9%) — a card held in a hand was never still enough.
+                    const limit = Math.max(18, cardWidth * (stableRef.current ? 0.14 : 0.08));
                     stable = maxMove < limit;
                 }
                 stableRef.current = stable;

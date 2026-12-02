@@ -132,7 +132,9 @@
     "handoffTip3": "Allow the camera on your phone",
     "handoffTip4": "Keep that page open until it finishes",
     "handoffNewCode": "New code",
-    "handoffFailed": "Couldn’t create the code. Try again."
+    "handoffFailed": "Couldn’t create the code. Try again.",
+    "handoffLinkFailed": "Your phone couldn’t connect to this computer. Use the same Wi-Fi on both, turn off any VPN, and try again.",
+    "phoneUnreachable": "Couldn’t connect to your computer. Use the same Wi-Fi on both, turn off any VPN, then scan the new code."
   },
   "passcode": {
     "title": "Set Passcode !",

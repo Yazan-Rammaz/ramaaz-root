@@ -106,6 +106,12 @@ export type HandoffPhase =
  */
 const DROP_GRACE_MS = 8000;
 
+/** The error when a phone scanned but no connection could be made (see start). */
+export const LINK_FAILED = 'link-failed';
+
+/** Above this much unsent on the data channel, state updates wait for the next beat. */
+const CHANNEL_BACKLOG_BYTES = 16_000;
+
 /** The shortest `connecting`: one full sweep of the frame's scan line (HandoffQr). */
 const SCAN_MIN_MS = 1600;
 
@@ -130,7 +136,8 @@ function linkConnected(pc: RTCPeerConnection, signal: AbortSignal): Promise<void
                 resolve();
             } else if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
                 done();
-                reject(new Error('The phone could not connect.'));
+                // Named, so the screen can say what happened (LINK_FAILED).
+                reject(Object.assign(new Error('The phone could not connect.'), { name: 'LinkFailed' }));
             }
         };
         const aborted = () => {
@@ -288,12 +295,14 @@ export function useCameraHandoff({ onPhoneRetry }: { onPhoneRetry?: () => void }
 
                     // Before createOffer — see hintsRef.
                     hintsRef.current = pc.createDataChannel('hints', {
-                        // Guidance is only useful while it is true. A dropped hint
-                        // is replaced by the next one a few hundred milliseconds
-                        // later, so retransmitting a stale one is worse than losing
-                        // it.
-                        ordered: false,
-                        maxRetransmits: 0,
+                        /*
+                         * Ordered and reliable (2026-12-02). It was unordered with no
+                         * retransmits, for freshness — but then the ID's "finished"
+                         * could arrive after the "end" that follows it, or not at all,
+                         * and the phone said "session ended" over a passed check.
+                         * Freshness now comes from not sending into a backlog (post).
+                         */
+                        ordered: true,
                     });
                     // The phone closed its page (or its browser): the channel closes within
                     // a moment, long before the connection admits it is gone — and in the
@@ -333,7 +342,22 @@ export function useCameraHandoff({ onPhoneRetry }: { onPhoneRetry?: () => void }
                     });
 
                     const streamReady = new Promise<MediaStream>((resolve) => {
-                        pc.ontrack = (e) => resolve(e.streams[0] ?? new MediaStream([e.track]));
+                        pc.ontrack = (e) => {
+                            /*
+                             * No jitter buffer to speak of (2026-12-02): the browser's
+                             * default holds frames back for smoothness, and every frame
+                             * it holds is a frame the scanner sees late — the computer
+                             * captured while the phone still showed scanning. Live
+                             * detection wants the newest frame, not the smoothest.
+                             */
+                            try {
+                                (e.receiver as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = 0;
+                                (e.receiver as RTCRtpReceiver & { playoutDelayHint?: number }).playoutDelayHint = 0;
+                            } catch {
+                                /* not supported here: the default delay */
+                            }
+                            resolve(e.streams[0] ?? new MediaStream([e.track]));
+                        };
                     });
 
                     await pc.setLocalDescription(await pc.createOffer());
@@ -353,8 +377,16 @@ export function useCameraHandoff({ onPhoneRetry }: { onPhoneRetry?: () => void }
                         answerWait.abort();
                     }, CODE_REFRESH_MS);
                     let answer: string;
+                    // The phone opened the code (the relay's 202): "scanned" from now,
+                    // and the code is no longer replaced while its camera is allowed.
+                    let scannedAt = 0;
+                    const onSeen = () => {
+                        clearTimeout(refreshTimer);
+                        scannedAt = performance.now();
+                        setPhase('connecting');
+                    };
                     try {
-                        answer = await waitForSdp(room, 'answer', answerWait.signal);
+                        answer = await waitForSdp(room, 'answer', answerWait.signal, undefined, onSeen);
                     } catch (err) {
                         clearTimeout(refreshTimer);
                         if (abort.signal.aborted) return;
@@ -365,8 +397,10 @@ export function useCameraHandoff({ onPhoneRetry }: { onPhoneRetry?: () => void }
                     clearTimeout(refreshTimer);
                     if (abort.signal.aborted) return;
 
-                    setPhase('connecting');
-                    const scannedAt = performance.now();
+                    if (!scannedAt) {
+                        scannedAt = performance.now();
+                        setPhase('connecting');
+                    }
                     await pc.setRemoteDescription({ type: 'answer', sdp: answer });
 
                     const stream = await streamReady;
@@ -411,7 +445,22 @@ export function useCameraHandoff({ onPhoneRetry }: { onPhoneRetry?: () => void }
                 } catch (err) {
                     if ((err as Error)?.name === 'AbortError') return;
                     console.error('[handoff] failed:', err);
-                    setError((err as Error)?.message ?? 'The hand-off could not be started.');
+                    /*
+                     * Scanned, but the two could not reach each other (2026-12-02): no
+                     * route between the networks — mobile data, Wi-Fi that keeps
+                     * devices apart, a VPN. Not "couldn't create the code"; and the
+                     * link is closed so the phone says the same at once.
+                     */
+                    if ((err as Error)?.name === 'LinkFailed') {
+                        const ch = hintsRef.current;
+                        hintsRef.current = null;
+                        ch?.close();
+                        pcRef.current?.close();
+                        pcRef.current = null;
+                        setError(LINK_FAILED);
+                    } else {
+                        setError((err as Error)?.message ?? 'The hand-off could not be started.');
+                    }
                     setPhase('failed');
                 }
             };
@@ -428,9 +477,19 @@ export function useCameraHandoff({ onPhoneRetry }: { onPhoneRetry?: () => void }
      * — the check's guidance, and whether live video is still wanted — and a
      * plain string cannot say which it is.
      */
-    const post = useCallback((msg: HandoffMessage) => {
+    /*
+     * The ID mirror is sent only when the channel is not backed up (2026-12-02). It is
+     * "the latest state", resent on the next beat; queued behind a backlog it
+     * reached the phone late and in a burst — the phone still scanning after the
+     * computer had captured. Returns whether it went.
+     */
+    const post = useCallback((msg: HandoffMessage): boolean => {
         const ch = hintsRef.current;
-        if (ch?.readyState === 'open') ch.send(JSON.stringify(msg));
+        if (ch?.readyState !== 'open') return false;
+        // One-off messages (stage, camera, the card preview) always go.
+        if (msg.type === 'id' && ch.bufferedAmount > CHANNEL_BACKLOG_BYTES) return false;
+        ch.send(JSON.stringify(msg));
+        return true;
     }, []);
 
     const sendHint = useCallback((text: string) => post({ type: 'hint', text }), [post]);

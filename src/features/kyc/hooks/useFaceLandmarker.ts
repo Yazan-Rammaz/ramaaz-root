@@ -40,6 +40,11 @@ const MEDIAPIPE_BASE_URL = '/vendor/mediapipe';
 const MODEL_ASSET_PATH =
     '/vendor/mediapipe/face_landmarker.task';
 
+/** Whether the model is loaded and ready right now — never starts a download. */
+export function landmarkerReady(): boolean {
+    return !!cachedLandmarker;
+}
+
 /**
  * Fire-and-forget: starts the model download immediately.
  * Safe to call multiple times — the promise is cached after the first call.

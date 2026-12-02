@@ -36,9 +36,9 @@ const HOLD_MS = 2000;
 /** After a capture: how long the brackets take back to the frame's corners before they may close in again. */
 const RELEASE_BACK_MS = 1200;
 /** A lapse shorter than this (tremor, one missed detection) does not restart the hold. */
-const HOLD_GRACE_MS = 350;
+const HOLD_GRACE_MS = 800;
 /** How long "locked on" survives a missed or borderline frame before the brackets let go. */
-const LOCK_RELEASE_MS = 600;
+const LOCK_RELEASE_MS = 1000;
 
 /** `on`, but staying true until it has been false for `graceMs`. */
 function useLatched(on: boolean, graceMs: number): boolean {
@@ -1149,7 +1149,23 @@ export default function IDCaptureScreen() {
         }
     }, [isCardDetected]);
 
-    // 3. Smart Auto-Capture Effect
+    /*
+     * The capture itself: HOLD_MS after the hold began (2026-12-02). Its own
+     * effect, on the hold alone. Inside the status effect below, any change to
+     * what that effect reads — centred or not, a card seen or missed for a frame —
+     * cleared the timer and started the two seconds over, so with a card in a
+     * hand it almost never fired.
+     */
+    useEffect(() => {
+        if (!holdingSteady || !isActive || isVerifying || pollState !== 'aligning' || releasing) return;
+        if (!isArmedRef.current || flipLockoutRef.current) return;
+        const id = window.setTimeout(() => {
+            if (isLockedOnRef.current) captureActionRef.current();
+        }, HOLD_MS);
+        return () => window.clearTimeout(id);
+    }, [holdingSteady, isActive, isVerifying, pollState, releasing, unlockTick]);
+
+    // 3. Smart Auto-Capture Effect — the status line while aligning
     useEffect(() => {
         // Guard: Only trigger if the camera is active, we are in the aligning phase, and not already verifying
         if (
@@ -1176,13 +1192,7 @@ export default function IDCaptureScreen() {
         */
         if (holdingSteady) {
             setStatusText(t('idStatusHoldSteady'));
-
-            // Fires only if the brackets are still on the card at that moment.
-            const autoCaptureTimer = setTimeout(() => {
-                if (isLockedOnRef.current) captureActionRef.current();
-            }, HOLD_MS);
-
-            return () => clearTimeout(autoCaptureTimer);
+            return;
         }
 
         if (isCardDetected && !isCardCentered) {

@@ -243,6 +243,101 @@ function scoreCardQuad(
     return areaNorm * (1 - 0.7 * aspectErr) * (1 - 0.3 * centerErr);
 }
 
+/*
+ * ── A card held in a hand (2026-12-02) ──────────────────────────────────────
+ * A thumb or fingers across the card's edge break its outline: the contour runs
+ * round the finger, so it is no longer a clean convex 4-gon. Either it was thrown
+ * away (no detection with the card in a hand), or approxPolyDP rounded it to a
+ * quad with a corner pulled out onto the hand (the hand merged into the card).
+ *
+ * The card's SIDES survive the fingers: long straight runs, even when a finger
+ * cuts one in two. So the outline is also rebuilt from them — simplified finely,
+ * its segments grouped into straight lines (same direction, same offset: the two
+ * halves of a side cut by a thumb join up), the four with the most length taken
+ * as the sides, and the corners put where those lines meet. A finger's outline
+ * is short and crooked and never wins.
+ */
+type Line = { nx: number; ny: number; c: number; len: number; angle: number; mx: number; my: number };
+
+/** Two lines' meeting point, or null when (nearly) parallel. */
+function meet(a: Line, b: Line): Point | null {
+    const det = a.nx * b.ny - a.ny * b.nx;
+    if (Math.abs(det) < 1e-6) return null;
+    return { x: (a.c * b.ny - b.c * a.ny) / det, y: (a.nx * b.c - b.nx * a.c) / det };
+}
+
+/** The card's quad rebuilt from the outline's four longest straight runs (see above). */
+function quadFromSides(pts: Point[], perimeter: number): [Point, Point, Point, Point] | null {
+    const n = pts.length;
+    if (n < 5) return null;
+    const groups: Line[] = [];
+    const ANGLE_TOL = (9 * Math.PI) / 180;
+    const OFFSET_TOL = perimeter * 0.015;
+    for (let i = 0; i < n; i += 1) {
+        const a = pts[i];
+        const b = pts[(i + 1) % n];
+        const dx = b.x - a.x;
+        const dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        if (len < perimeter * 0.04) continue; // a finger's wiggle, not a side
+        // Undirected line: angle in [0, π), normal form nx·x + ny·y = c.
+        let angle = Math.atan2(dy, dx);
+        if (angle < 0) angle += Math.PI;
+        if (angle >= Math.PI) angle -= Math.PI;
+        const nx = -Math.sin(angle);
+        const ny = Math.cos(angle);
+        const mx = (a.x + b.x) / 2;
+        const my = (a.y + b.y) / 2;
+        const same = groups.find((g) => {
+            let d = Math.abs(g.angle - angle);
+            d = Math.min(d, Math.PI - d);
+            return d < ANGLE_TOL && Math.abs(g.nx * mx + g.ny * my - g.c) < OFFSET_TOL;
+        });
+        if (same) {
+            // Length-weighted: the longer run keeps the line where it is.
+            const w = same.len + len;
+            same.mx = (same.mx * same.len + mx * len) / w;
+            same.my = (same.my * same.len + my * len) / w;
+            same.len = w;
+            same.c = same.nx * same.mx + same.ny * same.my;
+        } else {
+            groups.push({ nx, ny, c: nx * mx + ny * my, len, angle, mx, my });
+        }
+    }
+    if (groups.length < 4) return null;
+    const sides = groups.sort((p, q) => q.len - p.len).slice(0, 4);
+    // Most of the outline must be these four sides — a hand is not a card.
+    if (sides.reduce((s, g) => s + g.len, 0) < perimeter * 0.55) return null;
+    // In order round the outline's centre, so neighbours meet at the corners.
+    const cx = pts.reduce((s, p) => s + p.x, 0) / n;
+    const cy = pts.reduce((s, p) => s + p.y, 0) / n;
+    sides.sort((p, q) => Math.atan2(p.my - cy, p.mx - cx) - Math.atan2(q.my - cy, q.mx - cx));
+    // Neighbouring sides must cross, not run alongside (two of the same edge).
+    for (let i = 0; i < 4; i += 1) {
+        let d = Math.abs(sides[i].angle - sides[(i + 1) % 4].angle);
+        d = Math.min(d, Math.PI - d);
+        if (d < Math.PI / 5) return null;
+    }
+    const corners: Point[] = [];
+    for (let i = 0; i < 4; i += 1) {
+        const p = meet(sides[i], sides[(i + 1) % 4]);
+        if (!p) return null;
+        corners.push({ x: Math.round(p.x), y: Math.round(p.y) });
+    }
+    return orderCorners(corners);
+}
+
+/** Area of a quad (shoelace). */
+function quadArea(q: [Point, Point, Point, Point]): number {
+    let a = 0;
+    for (let i = 0; i < 4; i += 1) {
+        const p = q[i];
+        const r = q[(i + 1) % 4];
+        a += p.x * r.y - r.x * p.y;
+    }
+    return Math.abs(a) / 2;
+}
+
 /**
  * One detection pass: blur → Canny → dilate → contours → pick the best card-
  * shaped 4-corner convex quad. This is the original (working) algorithm; the
@@ -280,15 +375,50 @@ function detectCardQuadPass(
                 if (area < minArea || area > maxArea) continue;
                 const perimeter = cv.arcLength(contour, true);
                 cv.approxPolyDP(contour, approx, 0.035 * perimeter, true);
-                if (approx.rows !== 4 || !cv.isContourConvex(approx)) continue;
-
-                const points: Point[] = [];
-                const raw = approx.data32S;
-                for (let p = 0; p < 4; p += 1) {
-                    points.push({ x: raw[p * 2], y: raw[p * 2 + 1] });
+                let ordered: [Point, Point, Point, Point] | null = null;
+                let quadAreaPx = area;
+                if (approx.rows === 4 && cv.isContourConvex(approx)) {
+                    const points: Point[] = [];
+                    const raw = approx.data32S;
+                    for (let p = 0; p < 4; p += 1) {
+                        points.push({ x: raw[p * 2], y: raw[p * 2 + 1] });
+                    }
+                    ordered = orderCorners(points);
                 }
-                const ordered = orderCorners(points);
-                const score = scoreCardQuad(ordered, width, height, area);
+                // Also rebuilt from its sides (quadFromSides): that wins when the
+                // outline was no clean quad, or when it gives a card-shaped quad
+                // clearly SMALLER than the outline — the outline having taken in a hand.
+                const fine = new cv.Mat();
+                try {
+                    cv.approxPolyDP(contour, fine, 0.008 * perimeter, true);
+                    const pts: Point[] = [];
+                    const raw = fine.data32S;
+                    for (let p = 0; p < fine.rows; p += 1) pts.push({ x: raw[p * 2], y: raw[p * 2 + 1] });
+                    const rebuilt = fine.rows > 4 ? quadFromSides(pts, perimeter) : null;
+                    if (rebuilt) {
+                        const ra = quadArea(rebuilt);
+                        const inFrame = rebuilt.every(
+                            (p) =>
+                                p.x >= -width * 0.02 &&
+                                p.y >= -height * 0.02 &&
+                                p.x <= width * 1.02 &&
+                                p.y <= height * 1.02,
+                        );
+                        // The card is most of the outline — not a sliver of it, and
+                        // not much more than it encloses (a covered corner, filled in).
+                        if (inFrame && ra >= area * 0.55 && ra <= area * 1.25 && (!ordered || ra < area * 0.92)) {
+                            ordered = rebuilt.map((p) => ({
+                                x: Math.max(0, Math.min(width - 1, p.x)),
+                                y: Math.max(0, Math.min(height - 1, p.y)),
+                            })) as [Point, Point, Point, Point];
+                            quadAreaPx = ra;
+                        }
+                    }
+                } finally {
+                    fine.delete();
+                }
+                if (!ordered || quadAreaPx < minArea) continue;
+                const score = scoreCardQuad(ordered, width, height, quadAreaPx);
                 if (score !== null && score > bestScore) {
                     bestScore = score;
                     best = ordered;

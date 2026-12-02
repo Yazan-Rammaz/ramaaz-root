@@ -74,7 +74,7 @@ const CONNECT_BLUR = 12;
 export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | 'environment' }) {
     const t = useTranslations('auth');
     const [phase, setPhase] = useState<
-        'starting' | 'waiting' | 'live' | 'ended' | 'failed'
+        'starting' | 'waiting' | 'live' | 'ended' | 'failed' | 'unreachable'
     >('starting');
     const [error, setError] = useState<string | null>(null);
     /**
@@ -310,7 +310,7 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                         setFinished(true);
                         window.close();
                     } else {
-                        setPhase('ended');
+                        setPhase(linkUpRef.current ? 'ended' : 'unreachable');
                     }
                 };
                 e.channel.onclose = endedByComputer;
@@ -351,6 +351,19 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
             transceiver.sender.setStreams?.(new MediaStream());
             senderRef.current = transceiver.sender;
             const videoSender = transceiver.sender;
+            /*
+             * The answer waits for the camera to be allowed (or refused) — 2026-12-02.
+             * Until a page has camera access, the browser hides this phone's address
+             * behind a private ".local" name, and the computer (no camera) does the
+             * same; on Wi-Fi that does not pass those names between devices neither
+             * could find the other, and the link failed on the same network. Allowed,
+             * the real address goes in the answer. Whether it worked depended on how
+             * fast the prompt was answered — so it failed one day and not the next.
+             *
+             * The computer still shows "scanned" at once: the relay tells it this page
+             * has fetched the code (202 on its answer poll).
+             */
+            await camera.catch(() => null);
             await pc.setLocalDescription(await pc.createAnswer());
             await iceGatheringComplete(pc);
             await putSdp(room, 'answer', pc.localDescription?.sdp ?? '');
@@ -381,8 +394,10 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                 // never do: the user stands there following instructions that
                 // stopped arriving.
                 // A passing `disconnected` gets DROP_GRACE_MS to recover (see useCameraHandoff).
+                // Never connected at all: the two could not reach each other — say
+                // so, not "ended" (2026-12-02).
                 const end = () => {
-                    if (!doneRef.current) setPhase('ended');
+                    if (!doneRef.current) setPhase(linkUpRef.current ? 'ended' : 'unreachable');
                 };
                 if (pc.connectionState === 'failed' || pc.connectionState === 'closed') end();
                 else if (pc.connectionState === 'disconnected') dropTimer = setTimeout(end, 8000);
@@ -549,6 +564,8 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
                 ? (hint ?? t('phoneConnected'))
                 : phase === 'ended'
                   ? t('phoneEnded')
+                  : phase === 'unreachable'
+                    ? t('phoneUnreachable')
                   : (error ?? t('phoneError'));
 
     if (finished) {

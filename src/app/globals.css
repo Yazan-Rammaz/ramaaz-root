@@ -370,7 +370,10 @@ html body {
 @property --qr-scan {
     syntax: '<percentage>';
     inherits: true;
-    initial-value: 0%;
+    /* 50%, never 0%: the production minifier (cssnano) shortens 0% to a bare 0,
+       which is not a <percentage> — the rule is dropped and the line never moves
+       (2026-12-02). Local dev is not minified, so only production showed it. */
+    initial-value: 50%;
 }
 /* 10% → 90%: the line turns short of the code's edges, never at them. */
 @keyframes qr-scan {
