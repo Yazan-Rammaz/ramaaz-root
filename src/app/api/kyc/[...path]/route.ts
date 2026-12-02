@@ -149,13 +149,24 @@ async function proxy(req: NextRequest): Promise<Response> {
   // when it needs exactly one value — and ours are named for root, not for the
   // tenant defaults it would look for.
 
-  const body = WITH_BODY.has(req.method) ? await req.arrayBuffer() : undefined;
+  /*
+   * STREAMED through, both ways (2026-12-03) — never read into memory here.
+   *
+   * Every ID photo, liveness frame and cropped image passes through this proxy
+   * as megabytes of base64. Buffered (`arrayBuffer()` in, `text()` out), each
+   * one was copied twice inside this Worker, and those copies are what pushed
+   * single requests past the Worker's CPU/memory limits: "Error 1102 — Worker
+   * exceeded resource limits", on this worker only, because it is the only one
+   * that relays images. Streamed, the bytes pass through without being held.
+   */
+  const body = WITH_BODY.has(req.method) ? req.body : undefined;
   const target = `${kycWorkerUrl()}${pathname}${search}`;
 
   let res: Response;
   try {
     const binding = workerBinding();
-    const init = { method: req.method, headers, body };
+    // `duplex`: required by Node's fetch (dev) for a streamed body; ignored by workerd.
+    const init = { method: req.method, headers, body, duplex: "half" } as RequestInit;
 
     // WHICH TRANSPORT, logged before the call.
     //
@@ -186,7 +197,6 @@ async function proxy(req: NextRequest): Promise<Response> {
   // Passed through verbatim, status included. `services/kycApi.ts` reads real
   // error bodies out of non-2xx responses — a 'failed' verdict arrives that way
   // — so rewriting them here would break the caller's own error handling.
-  const payload = await res.text();
 
   // ⚠️ 204/205/304 are "null body statuses" — the Response constructor REFUSES
   // a body with them, and an empty string still counts as a body. So
@@ -198,7 +208,7 @@ async function proxy(req: NextRequest): Promise<Response> {
   // is polled once a second. The symptom was a 500 on every poll.
   const NULL_BODY = new Set([204, 205, 304]);
 
-  return new Response(NULL_BODY.has(res.status) ? null : payload, {
+  return new Response(NULL_BODY.has(res.status) ? null : res.body, {
     status: res.status,
     headers: {
       "Content-Type": res.headers.get("content-type") ?? "application/json",

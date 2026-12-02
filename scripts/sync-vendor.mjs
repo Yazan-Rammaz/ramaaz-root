@@ -30,6 +30,7 @@ import {
     existsSync,
     statSync,
     writeFileSync,
+    cpSync,
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -403,6 +404,26 @@ async function syncBlazeface() {
     }
 }
 
+/*
+ * The downloads, kept between builds (2026-12-03). public/vendor starts empty on
+ * every Cloudflare build, so ~15MB was fetched from the internet each time —
+ * slow, and a build failed whenever one of those hosts was down. They are kept
+ * in .next/cache, which Workers Builds' build cache saves and restores (with the
+ * cache turned on): copied in before the syncs (each then says "already
+ * present"), copied back out after. The node_modules copies (MediaPipe wasm, TF
+ * wasm) are not kept — they come with the install.
+ */
+const CACHE = join(root, '.next', 'cache', 'kyc-vendor');
+const DOWNLOADS = ['opencv.js', 'mediapipe/face_landmarker.task', 'mediapipe/selfie_segmenter.tflite', 'blazeface'];
+for (const item of DOWNLOADS) {
+    const from = join(CACHE, item);
+    const to = join(vendor, item);
+    if (existsSync(from) && !existsSync(to)) {
+        cpSync(from, to, { recursive: true });
+        console.log(`[sync-vendor] ${item}: restored from the build cache`);
+    }
+}
+
 // All of them, unconditionally — `a && await b` would skip a download whenever
 // an earlier step failed, which is exactly the fresh-clone case.
 const mediapipeOk = syncMediapipe();
@@ -415,6 +436,16 @@ const openCvOk = await syncOpenCv();
 // hunting for a broken KYC flow.
 await syncSegmenterModel();
 const ok = mediapipeOk && faceModelOk && tfjsOk && blazefaceOk && openCvOk;
+// Kept for the next build (see CACHE). Best effort: a cache that cannot be
+// written only costs the next build its downloads.
+for (const item of DOWNLOADS) {
+    try {
+        const from = join(vendor, item);
+        if (existsSync(from)) cpSync(from, join(CACHE, item), { recursive: true });
+    } catch {
+        /* no cache this time */
+    }
+}
 // Do not fail the install: a developer who never touches KYC should not be
 // blocked by a flaky download. The warning above is the signal.
 if (!ok) console.warn('[sync-vendor] completed with errors (see above).');
