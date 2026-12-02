@@ -45,7 +45,11 @@ import { FIXTURE_KYC_USER, FIXTURE_SYSTEMS } from './fixtures';
  */
 
 /** The `(auth)` layout: full-bleed with the brand mark pinned top-start. */
-function AuthShell({ children }: { children: ReactNode }) {
+/**
+ * `mark={false}` for the KYC steps: the real layout leaves the rdb mark off the
+ * KYC flow (/login/identity — see (auth)/BrandMark).
+ */
+function AuthShell({ children, mark = true }: { children: ReactNode; mark?: boolean }) {
     return (
         // `h-full` mirrors the real (auth) layout — see the note there on why
         // `h-screen` is wrong on iOS.
@@ -54,10 +58,12 @@ function AuthShell({ children }: { children: ReactNode }) {
                 after this and fill their box with white, so without it the
                 wordmark is partly covered on every KYC step. Kept in step with
                 (auth)/layout.tsx — this shell exists to be the same shell. */}
-            <div className="absolute top-30 start-30 z-10">
-                <Icon name="auth/rdb" width={72} height={52} alt="Ramaaz Digital Banking" />
-                <p className="text-[#388CFF] text-center mt-4 font-medium">Root</p>
-            </div>
+            {mark && (
+                <div className="absolute top-30 start-30 z-10">
+                    <Icon name="auth/rdb" width={72} height={52} alt="Ramaaz Digital Banking" />
+                    <p className="text-[#388CFF] text-center mt-4 font-medium">Root</p>
+                </div>
+            )}
             {children}
         </div>
     );
@@ -96,7 +102,7 @@ function KycStep({ step }: { step: VerificationStep }) {
         // and the rdb brand mark over it. The gallery skipped straight to
         // <Screen>, so it was showing these screens in a shell they never
         // actually render in: the same markup, one wrapper short.
-        <AuthShell>
+        <AuthShell mark={false}>
             <Screen variant="centered" maxW={430} gutter={0} className="h-full">
                 <KycSessionProvider initialUser={FIXTURE_KYC_USER}>
                     <VerificationProvider initialStep={step}>
@@ -158,7 +164,7 @@ export const SCREENS: Record<string, () => ReactNode> = {
     // state, not the oval. The oval needs a live sign-in; this entry exists so
     // the chrome, the title block and the failure copy can be checked at all.
     'kyc-face-liveness': () => (
-        <AuthShell>
+        <AuthShell mark={false}>
             <Screen variant="centered" maxW={430} gutter={0} className="h-full">
                 {/* Through a client wrapper — this file is a Server Component,
                     and the screen needs an `onSession` function, which cannot

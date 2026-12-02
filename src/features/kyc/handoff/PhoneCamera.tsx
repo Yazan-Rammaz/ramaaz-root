@@ -10,7 +10,7 @@ import { FaceMesh } from '@/features/kyc/components/FaceMesh';
 import { AiMatchMeter } from '@/features/kyc/components/AiMatchMeter';
 import { DocFocus } from '@/features/kyc/components/DocFocus';
 import { ScanOverlay } from '@/features/kyc/handoff/HandoffQr';
-import { byQuadrant } from '@/features/kyc/hooks/useDocumentConfidence';
+import { byQuadrant, useSteadyQuad } from '@/features/kyc/hooks/useDocumentConfidence';
 import { glideZoom, zoomCaps, type ZoomGlider } from '@/features/kyc/handoff/zoomGlide';
 import { LivenessVerdict } from '@/features/kyc/components/LivenessVerdict';
 import { CAPTURE_LIVE_GLASS, GLASS_VARS } from '@/features/kyc/config/capture';
@@ -622,7 +622,7 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
 
                 {/* The ID scanner as the computer draws it (2026-11-24): the mask around the
                     card, the corners on it, the status, the hold bar, the laser while it is read. */}
-                {!mirror && phase === 'live' && idState && <IdOverlay id={idState} video={videoSize} preview={idPreview} />}
+                {!mirror && phase === 'live' && idState && <IdOverlay id={idState} video={videoSize} preview={idPreview} source={() => videoRef.current} />}
                 {!mirror && phase === 'live' && idState?.canRetry && (
                     <div className="absolute inset-0 z-20 flex items-center justify-center">
                         <button
@@ -774,7 +774,18 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
 const FRAME_W = 350;
 const FRAME_H = 400;
 
-function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h: number } | null; preview: string | null }) {
+function IdOverlay({
+    id,
+    video,
+    preview,
+    source,
+}: {
+    id: IdMirror;
+    video: { w: number; h: number } | null;
+    preview: string | null;
+    /** This phone's own picture, copied blurred round the card (DocFocus). */
+    source: () => HTMLVideoElement | null;
+}) {
     // The card's corners on THIS frame: the picture fills it like object-cover.
     const pts =
         id.corners && video?.w
@@ -796,9 +807,20 @@ function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h
      */
     const inset = 20;
     const size = 18;
+    // Held steady, and framed symmetrically on its upright outline — as on the
+    // computer (IDCaptureScreen, useSteadyQuad, 2026-12-02): no shaking, even gaps.
+    const quadNow = pts
+        ? {
+              topLeft: { x: pts[0][0], y: pts[0][1] },
+              topRight: { x: pts[1][0], y: pts[1][1] },
+              bottomRight: { x: pts[2][0], y: pts[2][1] },
+              bottomLeft: { x: pts[3][0], y: pts[3][1] },
+          }
+        : null;
+    const steady = useSteadyQuad(quadNow, Math.min(FRAME_W, FRAME_H) * 0.025);
     const at = (i: number): [number, number] => {
-        const p = id.locked && pts ? pts[i] : null;
-        if (!p) {
+        const q = id.locked ? steady : null;
+        if (!q) {
             return [
                 [inset, inset],
                 [FRAME_W - inset - size, inset],
@@ -806,12 +828,16 @@ function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h
                 [inset, FRAME_H - inset - size],
             ][i] as [number, number];
         }
-        // Just OUTSIDE the card's corner, so the arms frame the ID rather than cover it
-        // (2026-12-01) — as on the computer (IDCaptureScreen cornerGap).
+        // Just OUTSIDE the card's outline, the same gap on every side, so the arms
+        // frame the ID rather than cover it — as on the computer (cornerGap).
         const gap = 8;
-        const x = i === 1 || i === 2 ? p[0] + gap - size : p[0] - gap;
-        const y = i >= 2 ? p[1] + gap - size : p[1] - gap;
-        return [Math.max(inset, x), Math.max(inset, y)];
+        const l = Math.min(q.topLeft.x, q.bottomLeft.x);
+        const r = Math.max(q.topRight.x, q.bottomRight.x);
+        const t = Math.min(q.topLeft.y, q.topRight.y);
+        const b = Math.max(q.bottomLeft.y, q.bottomRight.y);
+        const x = i === 1 || i === 2 ? r + gap - size : l - gap;
+        const y = i >= 2 ? b + gap - size : t - gap;
+        return [Math.min(FRAME_W - size, Math.max(0, x)), Math.min(FRAME_H - size, Math.max(0, y))];
     };
     const corner = (i: number) => {
         const [x, y] = at(i);
@@ -830,7 +856,7 @@ function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h
                     ...(i === 2 ? { borderBottomWidth: 3, borderRightWidth: 3, borderBottomRightRadius: 10 } : {}),
                     ...(i === 3 ? { borderBottomWidth: 3, borderLeftWidth: 3, borderBottomLeftRadius: 10 } : {}),
                     // The computer's timing and curve (IDCaptureScreen BRACKET_TRANSITION), with the soft focus.
-                    transition: 'top 0.7s cubic-bezier(0.22, 1, 0.36, 1), left 0.7s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.5s ease',
+                    transition: 'top 1s cubic-bezier(0.22, 1, 0.36, 1), left 1s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.6s ease',
                 }}
             />
         );
@@ -840,20 +866,12 @@ function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h
             {/* Soft focus round the card, only once the computer is sure it is the
                 document (`locked`) — as on the computer (DocFocus, 2026-12-01). */}
             <DocFocus
-                corners={
-                    pts
-                        ? {
-                              topLeft: { x: pts[0][0], y: pts[0][1] },
-                              topRight: { x: pts[1][0], y: pts[1][1] },
-                              bottomRight: { x: pts[2][0], y: pts[2][1] },
-                              bottomLeft: { x: pts[3][0], y: pts[3][1] },
-                          }
-                        : null
-                }
+                corners={steady}
                 width={FRAME_W}
                 height={FRAME_H}
                 mirror={false}
                 on={!!pts && id.locked}
+                source={source}
             />
             <div className="absolute inset-0">
                 {[0, 1, 2, 3].map(corner)}
@@ -876,7 +894,7 @@ function IdOverlay({ id, video, preview }: { id: IdMirror; video: { w: number; h
                         {/* eslint-disable-next-line @next/next/no-img-element -- a data URL from the computer */}
                         <img src={preview} alt="" className="h-auto w-full object-contain" />
                         {/* The new scan over the card, as on the computer (ScanOverlay). */}
-                        <ScanOverlay image={preview} />
+                        <ScanOverlay image={preview} thin />
                     </div>
                 </div>
             )}

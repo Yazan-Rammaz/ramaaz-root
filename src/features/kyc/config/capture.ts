@@ -1613,8 +1613,13 @@ export const CAPTURE_CAMERA_ZOOM = {
      * read as "it zooms out a little". The ask is the real starting position,
      * so the release goes straight there — the camera's own start, read from
      * `getSettings()` before the first adjustment, not an assumed 1x.
+     *
+     * ⚠️ 0.5 again since 2026-12-02. Returning all the way pulled the face small
+     * just as AWS was judging it, and the check failed. The objection to 0.5 is
+     * gone: the zoom now GLIDES (zoomGlide) and settles in about half a second,
+     * well inside the window before the capture.
      */
-    releaseTo: 0,
+    releaseTo: 0.5,
 } as const;
 
 /**

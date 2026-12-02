@@ -1232,17 +1232,16 @@ export function FaceLivenessScreen({
                             <div
                                 role="status"
                                 aria-live="polite"
-                                // A frosted card at the foot of the frame — it was a dark
-                                // cover over the whole picture (2026-12-01).
-                                className="rz-frost absolute inset-x-16 bottom-16 z-20 flex flex-col items-center rad-20 px-20 py-14"
+                                // One small frosted pill at the foot of the frame, the same
+                                // size as every other message (2026-12-01) — it was a card
+                                // with a title, a line and a bar, much bigger than the rest.
+                                className="absolute inset-x-0 bottom-8 z-20 flex justify-center px-12"
                             >
-                                <p className="text-center fz-16 leading-none font-semibold text-white">
-                                    {t('faceLightTitle')}
-                                </p>
-                                <p
-                                    className="max-w-300 text-center fz-13 leading-normal font-medium text-white/80"
-                                    style={{ marginTop: rem(8) }}
+                                <div
+                                    className="rz-frost rad-12 flex flex-col items-center"
+                                    style={{ padding: `${rem(5)} ${rem(10)}`, maxWidth: "85%" }}
                                 >
+                                <p className="text-center fz-12 leading-snug font-medium text-white">
                                     {/* Nothing measured yet — say so, rather
                                         than letting the fallback accuse a room
                                         nobody has looked at of being dark. */}
@@ -1259,8 +1258,8 @@ export function FaceLivenessScreen({
                               thing this state is not.
                             */}
                                 <div
-                                    className="w-160 overflow-hidden rounded-full bg-white/25"
-                                    style={{ marginTop: rem(14), height: rem(3) }}
+                                    className="w-full overflow-hidden rounded-full bg-white/25"
+                                    style={{ marginTop: rem(4), height: rem(2) }}
                                 >
                                     <div
                                         className="h-full rounded-full bg-white transition-[width] duration-150 ease-linear"
@@ -1268,6 +1267,7 @@ export function FaceLivenessScreen({
                                             width: `${(lightVerdict === 'ok' ? lightProgress : 0) * 100}%`,
                                         }}
                                     />
+                                </div>
                                 </div>
                             </div>
                         )}

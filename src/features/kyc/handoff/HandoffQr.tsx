@@ -137,7 +137,10 @@ const SCAN_BLUR_IN_MS = 900;
  * cut off hard while the code underneath faded softly, and their outlines showed
  * as they moved.
  */
-export function ScanOverlay({ image }: { image: string }) {
+/** The line's height over an ID card — half the QR code's (2026-12-02). */
+const SCAN_LINE_THIN = 6;
+
+export function ScanOverlay({ image, thin = false }: { image: string; thin?: boolean }) {
     const [blurOn, setBlurOn] = useState(false);
     useEffect(() => {
         const id = window.setTimeout(() => setBlurOn(true), SCAN_LINE_IN_MS + SCAN_LEG_MS);
@@ -174,7 +177,10 @@ export function ScanOverlay({ image }: { image: string }) {
                 {copy(BLUR_SCANNED, 'base')}
                 {SCAN_LAYERS.map((layer, i) => copy(layer.blur, i, layer))}
             </span>
-            <span className="qr-scan-line" style={{ animationDuration: `${SCAN_LINE_IN_MS}ms` }} />
+            <span
+                className="qr-scan-line"
+                style={{ animationDuration: `${SCAN_LINE_IN_MS}ms`, ...(thin && { height: rem(SCAN_LINE_THIN) }) }}
+            />
         </span>
     );
 }

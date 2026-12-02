@@ -435,21 +435,21 @@
     line-height: 1.25;
     padding: 0.3125rem 0.625rem; /* 5 / 10 — small (2026-12-01) */
     border-radius: 0.75rem; /* 12 */
-    /* At most two lines, centred, inside the frame — a long hint ran past the
-       frame's edge on one line (2026-12-01). */
-    max-width: 85%;
+    /* One line when it fits, wrapping only when it does not, inside the frame.
+       A FIXED cap, not a percentage (2026-12-02): AWS's parent sizes itself to
+       its content, so 85% of it was narrower than the text, and even a short
+       hint broke onto two lines with room to spare. 18rem fits the frame. */
+    width: max-content;
+    max-width: 18rem; /* 288 */
     white-space: normal;
     text-align: center;
 }
 
-/* The two-line limit goes on the TEXT, not on AWS's pill, whose own layout it
-   would otherwise take over. */
+/* The text wraps naturally inside the pill's width — onto a second line only
+   when it is too long for one. (A line clamp here, `display: -webkit-box`, put
+   every piece AWS nests in the message on a line of its own, so even a short
+   hint always took two lines — 2026-12-02.) */
 .rz-liveness .amplify-liveness-toast__message {
-    display: -webkit-box;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
-    line-clamp: 2;
-    overflow: hidden;
     white-space: normal;
 }
 

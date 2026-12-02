@@ -3,21 +3,30 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ScannerCorners } from '@/features/kyc/hooks/useDocumentScanner';
 
-/** How long a quad must look like the document, unbroken, before we trust it (ms). */
-const CONFIRM_MS = 450;
+/**
+ * How long a quad must keep looking like the document before we trust it (ms).
+ * Not unbroken: gaps shorter than GAP_MS do not restart it (2026-12-02). On a
+ * background close to the card's colour, or with the card in a hand, the
+ * detector drops a frame here and there — an unbroken run was never reached and
+ * the ID was never picked up, where it used to be.
+ */
+const CONFIRM_MS = 300;
+const GAP_MS = 400;
 /** How long a trusted document may go unseen before we let go of it (ms). */
-const RELEASE_MS = 350;
+const RELEASE_MS = 500;
 
 /**
  * Proportions a held document can show: an ID card is 1.586 (85.6 × 54 mm), a
- * passport's data page about 1.42 — with room for tilt and perspective.
+ * passport's data page about 1.42 — with generous room for tilt, perspective, and an outline a thumb or a
+ * same-coloured background pulls out of true (2026-12-02: widened from
+ * 1.25–1.9, skew 1.45, area 6% — those refused cards held in a hand).
  */
-const RATIO_MIN = 1.25;
-const RATIO_MAX = 1.9;
+const RATIO_MIN = 1.12;
+const RATIO_MAX = 2.2;
 /** Opposite sides may differ this much (perspective), not more (a trapezoid of furniture). */
-const SKEW_MAX = 1.45;
+const SKEW_MAX = 1.8;
 /** The least share of the frame a document held up to the camera covers. */
-const AREA_MIN = 0.06;
+const AREA_MIN = 0.04;
 
 const dist = (a: { x: number; y: number }, b: { x: number; y: number }) => Math.hypot(a.x - b.x, a.y - b.y);
 
@@ -84,10 +93,9 @@ export function useDocumentConfidence(
     useEffect(() => {
         const now = performance.now();
         if (corners && width && height && looksLikeDocument(corners, width, height)) {
-            if (!sinceRef.current) sinceRef.current = now;
+            // A run restarts only after a real gap, not one missed frame.
+            if (!sinceRef.current || now - lastGoodRef.current > GAP_MS) sinceRef.current = now;
             lastGoodRef.current = now;
-        } else {
-            sinceRef.current = 0;
         }
     }, [corners, width, height]);
 
@@ -96,11 +104,41 @@ export function useDocumentConfidence(
             const now = performance.now();
             setConfident((was) => {
                 if (was) return now - lastGoodRef.current <= RELEASE_MS;
-                return sinceRef.current > 0 && now - sinceRef.current >= CONFIRM_MS;
+                return (
+                    sinceRef.current > 0 &&
+                    now - lastGoodRef.current <= GAP_MS &&
+                    now - sinceRef.current >= CONFIRM_MS
+                );
             });
         }, 60);
         return () => window.clearInterval(id);
     }, []);
 
     return confident;
+}
+
+/**
+ * The card's corners held STEADY (2026-12-02): they move only when the card has
+ * really moved — some corner more than `threshold` (frame px) from where it was
+ * held — and otherwise stay put.
+ *
+ * Detection lands a few px off on every frame. Fed straight to the brackets and
+ * the soft focus, each new reading restarted their glide toward a slightly
+ * different spot, so both wobbled — and the blur shook with them, on the way in
+ * and on the way out. Below the threshold that noise is ignored.
+ */
+export function useSteadyQuad(quad: ScannerCorners | null, threshold: number): ScannerCorners | null {
+    const [held, setHeld] = useState<ScannerCorners | null>(quad);
+    useEffect(() => {
+        if (!quad) return;
+        const moved = (a: ScannerCorners, b: ScannerCorners) =>
+            Math.max(
+                dist(a.topLeft, b.topLeft),
+                dist(a.topRight, b.topRight),
+                dist(a.bottomRight, b.bottomRight),
+                dist(a.bottomLeft, b.bottomLeft),
+            );
+        setHeld((was) => (!was || moved(was, quad) > threshold ? quad : was));
+    }, [quad, threshold]);
+    return held;
 }
