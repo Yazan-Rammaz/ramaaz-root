@@ -33,9 +33,54 @@ import {
 } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const vendor = join(root, 'public', 'vendor');
+
+/*
+ * A package's folder, wherever the package manager put it (2026-12-03). npm hoists
+ * every dependency to node_modules/<name>; pnpm only the ones package.json names,
+ * and keeps the rest (@tensorflow/tfjs-backend-wasm comes in through AWS's
+ * liveness component) beside the package that needs them. Built with pnpm, the
+ * fixed node_modules path was missing, the TF wasm was never copied, and the face
+ * check failed in production with a RUNTIME_ERROR. Looked for: at the usual
+ * place, then resolved from each package that depends on it, then in pnpm's store.
+ *
+ * Resolved through the package's MAIN file, walking up to its folder — not
+ * `<name>/package.json`, which a package with an "exports" map may refuse.
+ */
+function packageDir(name, via = []) {
+    const plain = join(root, 'node_modules', ...name.split('/'));
+    if (existsSync(join(plain, 'package.json'))) return plain;
+    for (const from of via) {
+        try {
+            let dir = dirname(createRequire(from).resolve(name));
+            while (dir !== dirname(dir)) {
+                const pj = join(dir, 'package.json');
+                if (existsSync(pj) && JSON.parse(readFileSync(pj, 'utf8')).name === name) return dir;
+                dir = dirname(dir);
+            }
+        } catch {
+            /* next */
+        }
+    }
+    // pnpm keeps every package at node_modules/.pnpm/<name@version>/node_modules/<name>.
+    const store = join(root, 'node_modules', '.pnpm');
+    if (existsSync(store)) {
+        const prefix = name.replace('/', '+') + '@';
+        for (const entry of readdirSync(store).filter((e) => e.startsWith(prefix)).sort().reverse()) {
+            const dir = join(store, entry, 'node_modules', ...name.split('/'));
+            if (existsSync(join(dir, 'package.json'))) return dir;
+        }
+    }
+    return null;
+}
+/** A file inside a dependency's folder, to resolve ITS dependencies from. */
+function packageJsonOf(name) {
+    const dir = packageDir(name);
+    return dir ? join(dir, 'package.json') : null;
+}
 
 /*
  * Where opencv.js comes from, tried in order (2026-11-29). One host only meant one
@@ -117,7 +162,7 @@ const BLAZEFACE_SHARD_MIN_BYTES = 100 * 1024;
 
 // ── MediaPipe: copy from node_modules ───────────────────────────────────────
 function syncMediapipe() {
-    const src = join(root, 'node_modules', '@mediapipe', 'tasks-vision', 'wasm');
+    const src = join(packageDir('@mediapipe/tasks-vision') ?? join(root, 'node_modules', '@mediapipe', 'tasks-vision'), 'wasm');
     const dest = join(vendor, 'mediapipe');
     if (!existsSync(src)) {
         console.error(`[sync-vendor] missing ${src} — run npm install first.`);
@@ -249,7 +294,11 @@ async function syncSegmenterModel() {
 // served binaries cannot drift from the @tensorflow/tfjs-backend-wasm version
 // the liveness component was built against.
 function syncTfjsWasm() {
-    const src = join(root, 'node_modules', '@tensorflow', 'tfjs-backend-wasm', 'dist');
+    const via = ['@aws-amplify/ui-react-liveness', '@aws-amplify/ui-react'].map(packageJsonOf).filter(Boolean);
+    const src = join(
+        packageDir('@tensorflow/tfjs-backend-wasm', via) ?? join(root, 'node_modules', '@tensorflow', 'tfjs-backend-wasm'),
+        'dist',
+    );
     const dest = join(vendor, 'tfjs-wasm');
     if (!existsSync(src)) {
         console.error(`[sync-vendor] missing ${src} — run npm install first.`);
