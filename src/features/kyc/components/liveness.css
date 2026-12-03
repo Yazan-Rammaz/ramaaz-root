@@ -587,6 +587,24 @@
      * Two earlier versions of this file did exactly that, in both directions.
      */
     object-fit: cover;
+    /*
+     * ⚠️ A GUARD, `!important` on the box only (2026-12-03, from RDB).
+     *
+     * @aws-amplify/ui-react-liveness 3.7.0 sizes this video ITSELF, inline
+     * (`getVideoFillLayout`): it fits the whole stream inside the anchor and
+     * centres it — black columns on a portrait frame, and a smaller face than
+     * the glass copy and the mesh, which fill the frame. In RDB (3.7.0) that read
+     * as two faces and an oversized mesh. This repo is on 3.6.9, which does not
+     * do it — the rule is here so an upgrade cannot bring the bug in.
+     *
+     * An inline style beats any rule without `!important`, so the box is pinned
+     * to the frame here. `transform` stays inline (mirror + zoom — see the note
+     * above); only the four box properties are overridden.
+     */
+    width: 100% !important;
+    height: 100% !important;
+    left: 0 !important;
+    top: 0 !important;
 }
 
 /* ── AWS's own "Checking…" screen: gone ─────────────────────────────────────
