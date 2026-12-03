@@ -33,6 +33,8 @@ import { FaceProgressBar } from '../FaceProgressBar';
 
 /** Held this long, locked on and still, and it is taken (2026-12-02: two seconds). */
 const HOLD_MS = 2000;
+/** After HOLD_MS, how long the capture waits for a still frame before taking it anyway. */
+const STILL_WAIT_MS = 1500;
 /** After a capture: how long the brackets take back to the frame's corners before they may close in again. */
 const RELEASE_BACK_MS = 1200;
 /** A lapse shorter than this (tremor, one missed detection) does not restart the hold. */
@@ -327,6 +329,11 @@ export default function IDCaptureScreen() {
     useEffect(() => {
         isLockedOnRef.current = locked;
     }, [locked]);
+    /** Read by the capture timer — see the capture effect. */
+    const isStableRef = useRef(isStable);
+    useEffect(() => {
+        isStableRef.current = isStable;
+    }, [isStable]);
 
     /** Maps backend rejection codes/reasons to user-facing guidance. */
     function codeToHint(
@@ -1156,14 +1163,30 @@ export default function IDCaptureScreen() {
      * cleared the timer and started the two seconds over, so with a card in a
      * hand it almost never fired.
      */
+    /*
+     * ⚠️ Counted from the LOCK, not from lock-and-still (2026-12-03). On a phone's
+     * own camera a card held in the hand rarely read as still at the same moment
+     * as locked — the corners are re-found every frame and jitter (a thumb near
+     * one, the autofocus) — so the brackets sat on the card and nothing was taken
+     * for 10 s and more. Now: HOLD_MS after the brackets close, the capture waits
+     * for a still frame, but never longer than STILL_WAIT_MS more.
+     */
     useEffect(() => {
-        if (!holdingSteady || !isActive || isVerifying || pollState !== 'aligning' || releasing) return;
+        if (!locked || !isActive || isVerifying || pollState !== 'aligning' || releasing) return;
         if (!isArmedRef.current || flipLockoutRef.current) return;
-        const id = window.setTimeout(() => {
-            if (isLockedOnRef.current) captureActionRef.current();
-        }, HOLD_MS);
+        const started = Date.now();
+        let id = 0;
+        const tryCapture = () => {
+            if (!isLockedOnRef.current) return;
+            if (isStableRef.current || Date.now() - started >= HOLD_MS + STILL_WAIT_MS) {
+                captureActionRef.current();
+                return;
+            }
+            id = window.setTimeout(tryCapture, 150);
+        };
+        id = window.setTimeout(tryCapture, HOLD_MS);
         return () => window.clearTimeout(id);
-    }, [holdingSteady, isActive, isVerifying, pollState, releasing, unlockTick]);
+    }, [locked, isActive, isVerifying, pollState, releasing, unlockTick]);
 
     // 3. Smart Auto-Capture Effect — the status line while aligning
     useEffect(() => {

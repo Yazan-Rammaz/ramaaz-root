@@ -14,6 +14,8 @@ import ContactSupportScreen from './screens/ContactSupportScreen';
 import { FaceScanScreen } from './screens/FaceScanScreen';
 import { FaceLivenessScreen } from './screens/FaceLivenessScreen';
 import type { FaceMode } from '@/features/kyc/types/verification';
+import { ensureLandmarker } from '@/features/kyc/hooks/useFaceLandmarker';
+import { prewarmScanner } from '@/features/kyc/services/scannerPool';
 
 const transition = { duration: 0.35, ease: [0.4, 0, 0.2, 1] as [number, number, number, number] };
 
@@ -110,6 +112,16 @@ export default function VerificationPage({
     //     returned, not something to re-derive from a status endpoint;
     //   - and where to go next is the server's decision, delivered by
     //     applyStage(). A client-side push would race that redirect.
+    //
+    // The one exception calls no backend at all (2026-12-03): the models are
+    // warmed. The ID scanner's worker loads OpenCV in the background (off the
+    // main thread — no stall), so the ID screen detects as soon as it opens; and
+    // the face model is created from the cache KycPreload filled. Only its first
+    // RUN (the 3–5 s GPU compile) stays on the face screen, behind its splash.
+    React.useEffect(() => {
+        prewarmScanner();
+        void ensureLandmarker(60_000);
+    }, []);
 
     const variants = {
         enter: { x: direction * 100 + '%', opacity: 0 },

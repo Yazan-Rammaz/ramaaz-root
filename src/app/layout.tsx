@@ -6,6 +6,7 @@ import { localeDirection } from '@/lib/i18n/config';
 import { SplashGate } from '@/features/splash/components/SplashGate';
 import { Observe } from '@/components/Observe';
 import { readChallenge } from '@/lib/auth/challenge';
+import { KycPreload } from '@/features/kyc/components/KycPreload';
 import './globals.css';
 
 // Project typeface. Quicksand covers Latin; Arabic falls back to the system
@@ -86,6 +87,10 @@ export default async function RootLayout({
                 {/* First, so its console and fetch hooks are installed before
                     any screen below can throw. Renders nothing. */}
                 <Observe correlation={challengeId} />
+                {/* Fetches the KYC runtimes into the cache on any page, when idle, so
+                    the face mesh and the ID scanner are ready when their screens
+                    open. See KycPreload. */}
+                <KycPreload />
                 <NextIntlClientProvider>{children}</NextIntlClientProvider>
                 {/* Covers every full page load / refresh — see SplashGate. */}
                 <SplashGate />
