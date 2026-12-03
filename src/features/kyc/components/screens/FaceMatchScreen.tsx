@@ -12,7 +12,6 @@ import { FlexSpace } from '@/components/ui/FlexSpace';
 import { fetchStoredFace } from '@/features/kyc/services/storedFace';
 import { useFacePhoto } from '@/features/kyc/hooks/useFacePhoto';
 import { SparkField } from '@/features/kyc/components/SparkField';
-import { AiScanRing } from '@/features/kyc/components/AiScanRing';
 import { ScanSweep } from '@/features/kyc/components/ScanSweep';
 import { VERDICT_PASS, VerdictMesh } from '@/features/kyc/components/VerdictMesh';
 import { FaceFocusBlur } from '@/features/kyc/components/FaceFocusBlur';
@@ -543,7 +542,7 @@ export default function FaceMatchScreen({
 
     /*
      * The frame's edge (2026-12-03). While matching it carries no colour of its
-     * own — the moving AI light (AiScanRing) is the edge. On the verdict a thin
+     * own, only a soft blue glow outside it. On the verdict a thin
      * line in the verdict colour fades in with a soft glow outside it, both on
      * one long ease, so the result arrives as light rather than a hard stroke.
      */
@@ -781,9 +780,6 @@ export default function FaceMatchScreen({
                         leaveOnFail
                     />
                 )}
-
-                {/* The AI at work, as light round the edge — while matching. */}
-                <AiScanRing on={matchState === 'matching'} />
 
                 {/* The stars, while the model is working — twenty of them, five
                     to seven alight at a time. See SparkField: same glyph, same
