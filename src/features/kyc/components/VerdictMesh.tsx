@@ -130,12 +130,32 @@ const ease = (t: number) => 1 - Math.pow(1 - t, 3);
 export function VerdictMesh({
     phase,
     mesh,
+    beam = true,
+    leaveOnFail = false,
 }: {
     phase: 'checking' | 'passed' | 'failed';
     /** The wireframe read out of the still — see `useStillMesh`. */
     mesh: StillMesh;
+    /**
+     * Whether the light beam crosses the face while checking. Off where the
+     * screen already has its own scan line (FaceMatchScreen, 2026-12-03) —
+     * two lines at two speeds read as noise.
+     */
+    beam?: boolean;
+    /**
+     * Whether a refusal's red web also leaves after it has been seen, as a
+     * pass's does. Off by default — see `MESH_HOLD_MS` — and on where the
+     * screen keeps the face veiled afterwards (FaceMatchScreen, 2026-12-03).
+     */
+    leaveOnFail?: boolean;
 }) {
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const beamRef = useRef(beam);
+    const leaveOnFailRef = useRef(leaveOnFail);
+    useEffect(() => {
+        beamRef.current = beam;
+        leaveOnFailRef.current = leaveOnFail;
+    }, [beam, leaveOnFail]);
 
     /*
      * The phase, and the moment it last changed, for a loop that captured its
@@ -218,7 +238,7 @@ export function VerdictMesh({
              * still frame that announces a pass is the green mesh itself.
              */
             const leaving =
-                phase === 'passed' && !still
+                (phase === 'passed' || (phase === 'failed' && leaveOnFailRef.current)) && !still
                     ? 1 - Math.min(1, Math.max(0, elapsed - SWEEP_MS - MESH_HOLD_MS) / MESH_FADE_MS)
                     : 1;
             if (leaving <= 0) return;
@@ -297,7 +317,7 @@ export function VerdictMesh({
                     boost: boostPoint,
                 });
                 // The beam itself: a soft line of light across the face.
-                if (energy > 0) {
+                if (beamRef.current && energy > 0) {
                     const half = fr * 1.05;
                     const band = ctx.createLinearGradient(fx - half, 0, fx + half, 0);
                     band.addColorStop(0, 'rgba(160, 205, 255, 0)');

@@ -17,7 +17,7 @@ import { CAPTURE_LIVE_GLASS, GLASS_VARS } from '@/features/kyc/config/capture';
 import '@/features/kyc/components/liveness.css';
 import { MIRROR_CLASS } from '@/features/kyc/config/capture';
 import {
-    ICE_SERVERS,
+    fetchIceServers,
     iceGatheringComplete,
     putSdp,
     waitForSdp,
@@ -289,7 +289,7 @@ export function PhoneCamera({ room, facing }: { room: string; facing: 'user' | '
         camera.catch(() => {});
 
         try {
-            const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+            const pc = new RTCPeerConnection({ iceServers: await fetchIceServers() });
             pcRef.current = pc;
 
             // The computer creates the channel, so this side receives it.

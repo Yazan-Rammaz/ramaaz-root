@@ -128,6 +128,26 @@ export const ICE_SERVERS: RTCIceServer[] = [
     { urls: 'stun:stun.l.google.com:19302' },
 ];
 
+/**
+ * The ICE servers for one hand-off: STUN, plus Cloudflare TURN when the KYC
+ * Worker has a key (2026-12-03) — the relay for routers where the phone and the
+ * computer cannot reach each other directly. Falls back to STUN alone, quickly,
+ * if the Worker cannot be asked.
+ */
+export async function fetchIceServers(timeoutMs = 3000): Promise<RTCIceServer[]> {
+    try {
+        const res = await fetch('/api/kyc/signal/ice', {
+            cache: 'no-store',
+            signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (!res.ok) return ICE_SERVERS;
+        const data = (await res.json()) as { iceServers?: RTCIceServer[] };
+        return data.iceServers?.length ? data.iceServers : ICE_SERVERS;
+    } catch {
+        return ICE_SERVERS;
+    }
+}
+
 /** A room id: 128 bits of randomness, URL-safe, and the only capability. */
 export function newRoomId(): string {
     return crypto.randomUUID().replace(/-/g, '');

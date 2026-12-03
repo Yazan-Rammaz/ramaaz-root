@@ -1736,3 +1736,84 @@ html[data-locked] .lock-backdrop {
     line-clamp: 2;
     overflow: hidden;
 }
+
+/* =============================================================================
+   AI scan ring — FaceMatchScreen while matching (AiScanRing.tsx, 2026-12-03)
+   -----------------------------------------------------------------------------
+   The iOS "Apple Intelligence" edge light: a soft multicolour glow on the inside
+   of the frame plus a thin bright line at the edge, the colour turning slowly.
+   The turn is a ROTATED conic gradient (transform only — compositor, no
+   repaint). The glow fades inward through four edge gradients; the frame's own
+   `overflow: hidden` + radius rounds its corners. The line is a ring mask that
+   inherits the frame's radius, so it follows the corners exactly.
+   ========================================================================== */
+.ai-scan-ring {
+    border-radius: inherit;
+    overflow: hidden;
+}
+
+.ai-scan-ring__glow,
+.ai-scan-ring__line {
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    overflow: hidden;
+}
+
+.ai-scan-ring__glow {
+    opacity: 0.85;
+    filter: blur(0.5rem) saturate(1.2);
+    -webkit-mask-image:
+        linear-gradient(to right, #000, transparent 1.75rem),
+        linear-gradient(to left, #000, transparent 1.75rem),
+        linear-gradient(to bottom, #000, transparent 1.75rem),
+        linear-gradient(to top, #000, transparent 1.75rem);
+    mask-image:
+        linear-gradient(to right, #000, transparent 1.75rem),
+        linear-gradient(to left, #000, transparent 1.75rem),
+        linear-gradient(to bottom, #000, transparent 1.75rem),
+        linear-gradient(to top, #000, transparent 1.75rem);
+}
+
+.ai-scan-ring__line {
+    padding: 0.125rem;
+    -webkit-mask:
+        linear-gradient(#000 0 0) content-box,
+        linear-gradient(#000 0 0);
+    -webkit-mask-composite: xor;
+    mask:
+        linear-gradient(#000 0 0) content-box exclude,
+        linear-gradient(#000 0 0);
+}
+
+.ai-scan-ring__spin {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: 170%;
+    aspect-ratio: 1;
+    background: conic-gradient(
+        from 0deg,
+        #0894ff,
+        #c959dd,
+        #ff2e54,
+        #ff9004,
+        #ffd60a,
+        #0894ff
+    );
+    transform: translate(-50%, -50%) rotate(0deg);
+    animation: ai-scan-spin 4.2s linear infinite;
+    will-change: transform;
+}
+
+@keyframes ai-scan-spin {
+    to {
+        transform: translate(-50%, -50%) rotate(360deg);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .ai-scan-ring__spin {
+        animation: none;
+    }
+}

@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ICE_SERVERS, iceGatheringComplete, newRoomId, putSdp, waitForSdp } from './signaling';
+import { fetchIceServers, iceGatheringComplete, newRoomId, putSdp, waitForSdp } from './signaling';
 import { installCameraShim, uninstallCameraShim, endRelayedTrack } from './cameraShim';
 import { connectRemoteZoom, disconnectRemoteZoom } from './remoteZoom';
 
@@ -285,7 +285,9 @@ export function useCameraHandoff({ onPhoneRetry }: { onPhoneRetry?: () => void }
                 abortRef.current = abort;
 
                 try {
-                    const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+                    const iceServers = await fetchIceServers();
+                    if (abort.signal.aborted) return;
+                    const pc = new RTCPeerConnection({ iceServers });
                     pcRef.current = pc;
 
                     // recvonly: this side never sends. The desktop has no camera —

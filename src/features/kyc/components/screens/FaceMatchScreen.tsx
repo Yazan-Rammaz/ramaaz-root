@@ -11,9 +11,10 @@ import ExitConfirmDialog from '../ExitConfirmDialog';
 import { FlexSpace } from '@/components/ui/FlexSpace';
 import { fetchStoredFace } from '@/features/kyc/services/storedFace';
 import { useFacePhoto } from '@/features/kyc/hooks/useFacePhoto';
-import { PhotoGlass } from '@/features/kyc/components/PhotoGlass';
 import { SparkField } from '@/features/kyc/components/SparkField';
-import { VerdictMark } from '@/features/kyc/components/VerdictMark';
+import { AiScanRing } from '@/features/kyc/components/AiScanRing';
+import { ScanSweep } from '@/features/kyc/components/ScanSweep';
+import { VERDICT_PASS, VerdictMesh } from '@/features/kyc/components/VerdictMesh';
 import { FaceFocusBlur } from '@/features/kyc/components/FaceFocusBlur';
 import { useStillMesh } from '@/features/kyc/hooks/useStillMesh';
 import { MIRROR_CLASS } from '@/features/kyc/config/capture';
@@ -540,8 +541,20 @@ export default function FaceMatchScreen({
         finaliseAfterAnimation();
     }, [animDone]); // eslint-disable-line react-hooks/exhaustive-deps
 
+    /*
+     * The frame's edge (2026-12-03). While matching it carries no colour of its
+     * own — the moving AI light (AiScanRing) is the edge. On the verdict a thin
+     * line in the verdict colour fades in with a soft glow outside it, both on
+     * one long ease, so the result arrives as light rather than a hard stroke.
+     */
     const borderColor =
-        matchState === 'success' ? '#34D317' : matchState === 'failed' ? '#FF5F61' : '#388CFF';
+        matchState === 'success' ? '#34D317' : matchState === 'failed' ? '#FF5F61' : 'transparent';
+    const frameShadow =
+        matchState === 'success'
+            ? '0 0 0 0.25rem rgb(52 211 23 / 0.14), 0 0.75rem 2.25rem -0.5rem rgb(52 211 23 / 0.45)'
+            : matchState === 'failed'
+              ? '0 0 0 0.25rem rgb(255 95 97 / 0.12), 0 0.75rem 2.25rem -0.5rem rgb(255 95 97 / 0.4)'
+              : '0 0 0 0 transparent, 0 0.75rem 2.25rem -0.5rem rgb(56 140 255 / 0.25)';
 
     /**
      * What to DRAW. Falls back to the stored capture so a refresh shows a face
@@ -573,7 +586,7 @@ export default function FaceMatchScreen({
     const facePhoto = useFacePhoto(livenessResult, storedFaceSrc);
     const idImage = idDocument?.frontImageData || idDocument?.idFaceImageData;
     /**
-     * The face as a wireframe, for the success moment — the same mark the face
+     * The face as a wireframe, worn while matching and on the verdict — the same mark the face
      * check's own pass wears. Read up front, while the comparison runs, so it
      * is ready the instant acceptance lands rather than appearing a beat late.
      */
@@ -663,100 +676,114 @@ export default function FaceMatchScreen({
                 // bracket lands on the wrong part of the document. The screen's
                 // own copy is outside this box and still mirrors.
                 dir="ltr"
-                className="relative mx-auto shrink-0 overflow-hidden rad-30 transition-colors duration-500 w-300 h-350 bg-[#E9EEEE]"
-                style={{ border: `2px solid ${borderColor}` }}
+                className="relative mx-auto shrink-0 overflow-hidden rad-30 w-300 h-350 bg-[#E9EEEE]"
+                style={{
+                    border: `0.09375rem solid ${borderColor}`,
+                    backgroundClip: 'padding-box',
+                    boxShadow: frameShadow,
+                    transition:
+                        'border-color 900ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 900ms cubic-bezier(0.22, 1, 0.36, 1)',
+                }}
             >
-                {/* User face — always rendered */}
-                {facePhoto ? (
-                    <img
+                {/* User face. Never a "Face Photo" label (2026-12-03): until the
+                    picture is ready — a refetch after a reload, the look still
+                    being applied — the frame shimmers, and the photo fades in
+                    over it. Keyed on the source so the retouched version
+                    arriving after the raw one crossfades instead of swapping. */}
+                <AnimatePresence>
+                    {!facePhoto && (
+                        <motion.div
+                            key="face-skeleton"
+                            aria-hidden
+                            className="skeleton absolute inset-0"
+                            initial={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            transition={{ duration: 0.5 }}
+                        />
+                    )}
+                </AnimatePresence>
+                <AnimatePresence initial={false}>
+                    {facePhoto && (
+                        <motion.img
+                            key={facePhoto}
+                            src={facePhoto}
+                            alt=""
+                            // Flipped from the same constant as IntroScreen and
+                            // LivenessVerdict — see MIRROR_CLASS. Display only:
+                            // what `runMatch` posts as `selfie` is built
+                            // separately from the untouched bytes.
+                            className={`absolute inset-0 w-full h-full object-cover ${MIRROR_CLASS}`}
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
+                        />
+                    )}
+                </AnimatePresence>
+
+                {/* The AI focus blur for EVERY state now (2026-12-03), the same
+                    look the live camera and the ID scan have: it locks onto the
+                    face as the screen opens, breathes while the comparison runs,
+                    and settles on the verdict. One element across all states, so
+                    the verdict arriving is a settle, never a swap. The glass
+                    wave that was here is gone. */}
+                {facePhoto && (
+                    <FaceFocusBlur
                         src={facePhoto}
-                        alt="Face"
-                        // Flipped from the same constant as IntroScreen and
-                        // LivenessVerdict. Underneath the look this is the raw
-                        // camera frame, and the preview it came from is
-                        // mirrored. All three read `MIRROR_CLASS`, so they
-                        // cannot disagree — one disagreeing is what made a face
-                        // look reversed between steps.
-                        //
-                        // The retouching is display-only: what `runMatch` posts
-                        // as `selfie` is built separately from the untouched
-                        // bytes, and the server's comparison never sees this
-                        // image.
-                        className={`absolute inset-0 w-full h-full object-cover ${MIRROR_CLASS}`}
-                        style={{ backgroundColor: '#E9EEEE' }}
-                    />
-                ) : (
-                    <div className="absolute inset-0 flex items-center justify-center">
-                        <span className="fz-12 text-[#707070]">{t('matchFacePhoto')}</span>
-                    </div>
-                )}
-
-                {/* The face goes under the same pane as the intro screen — see
-                    CAPTURE_PHOTO_GLASS (§9b) — but it does not hold still while
-                    the comparison runs.
-
-                    ── Why it waves ────────────────────────────────────────────
-                    A fixed pane says "this picture is under glass". This screen
-                    has to say "something is happening TO it", and it has
-                    nothing true to say about how far along that is: the match
-                    runs on a server and returns when it returns. So the glass
-                    washes over the face instead — 0 to 50 and back, every 2.6s
-                    — and at each trough the photograph is briefly sharp. It is
-                    activity without a promise about duration, which is the one
-                    honest thing a wait like this can draw.
-
-                    50 is the PEAK here, not the setting. Once the verdict is in
-                    there is no work left to show, so the wave stops and the
-                    pane settles at a flat 25 — enough to keep the picture
-                    consistent with the intro screen, out of the way of a result
-                    the user is now reading.
-
-                    ⚠️ THE OVERRIDE IS THE POINT, not an inconsistency with §9b.
-                    The table's values are fractions of each pane's width, so 50
-                    here and 50 there are the same sheet in proportion — and
-                    proportion is not what the eye is judging. The intro shows
-                    this face at 130px, an illustration beside a paragraph; this
-                    screen shows it at 300px as one of the two things being
-                    COMPARED, and the same sheet over a face that large hides
-                    more of what the screen exists to show.
-
-                    ⚠️ NOT over the document, and not over the scan line. The
-                    pane is unlayered, so it paints in DOM order: above the face
-                    and below the ID overlay (z-10) and the travelling line
-                    (z-20), both of which are movement the glass would mute. The
-                    ID is also a card of small print — the one thing on this
-                    screen that has to stay sharp.
-
-                    ⚠️ Cosmetic only, like every other display of this frame.
-                    `runMatch` builds its evidence from the untouched bytes and
-                    the server never sees anything this does. */}
-                {/* The result — success or failure: the face clear and the photo
-                    blurring gradually toward the edges, like the live camera
-                    (FaceFocusBlur, 2026-12-01). The glass below is for the other states. */}
-                {facePhoto && (matchState === 'success' || matchState === 'failed') && (
-                    <FaceFocusBlur src={facePhoto} mesh={successMesh} box={{ w: 300, h: 350 }} className={MIRROR_CLASS} />
-                )}
-                {facePhoto && matchState !== 'success' && matchState !== 'failed' && (
-                    <PhotoGlass
-                        src={facePhoto}
-                        width={300}
-                        amount={matchState === 'matching' ? 50 : 25}
-                        wave={matchState === 'matching'}
-                        /*
-                         * Ten at the bottom of the travel, not zero.
-                         *
-                         * A trough at zero takes the pane away entirely on
-                         * every cycle, and what returns is not "less glass" but
-                         * a bare photograph — the material appears and
-                         * disappears rather than thickening and thinning. Ten
-                         * is little enough to read as clear and enough to keep
-                         * a sheet on the picture throughout, so the whole cycle
-                         * is one object changing.
-                         */
-                        waveFloor={10}
-                        className="rad-30"
+                        mesh={successMesh}
+                        box={{ w: 300, h: 350 }}
+                        scanning={matchState === 'matching'}
+                        veiled={matchState === 'success' || matchState === 'failed'}
+                        className={MIRROR_CLASS}
                     />
                 )}
+
+                {/* The scan line as a wiper while matching (2026-12-03): the
+                    photo blurred, the line clearing it as it passes and the blur
+                    flowing back in behind — see ScanSweep. Over the focus blur,
+                    under the tint and the mesh; the line itself rides on top. */}
+                <ScanSweep src={facePhoto} on={matchState === 'matching'} className={MIRROR_CLASS} />
+
+                {/* While matching, a soft dark tint over the photo, so the mesh
+                    reads clearly and the raw picture recedes; it lifts on the
+                    verdict and hands the face back. */}
+                <AnimatePresence>
+                    {facePhoto && matchState === 'matching' && (
+                        <motion.div
+                            key="face-tint"
+                            aria-hidden
+                            className="pointer-events-none absolute inset-0"
+                            style={{
+                                background:
+                                    'radial-gradient(ellipse at 50% 42%, rgb(8 18 40 / 0.28) 0%, rgb(8 18 40 / 0.42) 70%)',
+                            }}
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            transition={{ duration: 0.9, ease: [0.22, 1, 0.36, 1] }}
+                        />
+                    )}
+                </AnimatePresence>
+
+                {/* The face mesh (2026-12-03) — the same 3D web the face check
+                    wears (VerdictMesh): it builds out from the centre of the
+                    face while the comparison runs, sweeps green or red when the
+                    result lands, and on a pass dissolves to give the face back.
+                    Not remounted between states, so the web the person is
+                    wearing is the one that turns colour. Below the ID card. */}
+                {successMesh.ready && (
+                    <VerdictMesh
+                        phase={
+                            matchState === 'success' ? 'passed' : matchState === 'failed' ? 'failed' : 'checking'
+                        }
+                        mesh={successMesh}
+                        beam={false}
+                        leaveOnFail
+                    />
+                )}
+
+                {/* The AI at work, as light round the edge — while matching. */}
+                <AiScanRing on={matchState === 'matching'} />
 
                 {/* The stars, while the model is working — twenty of them, five
                     to seven alight at a time. See SparkField: same glyph, same
@@ -772,7 +799,21 @@ export default function FaceMatchScreen({
                     Only while `matching`. They mean "a model is going over this
                     photograph" — true for exactly as long as that is running,
                     and a decoration the moment it is not. */}
-                {matchState === 'matching' && <SparkField />}
+                <AnimatePresence>
+                    {matchState === 'matching' && (
+                        <motion.span
+                            key="sparks"
+                            aria-hidden
+                            className="pointer-events-none absolute inset-0"
+                            initial={{ opacity: 0 }}
+                            animate={{ opacity: 1 }}
+                            exit={{ opacity: 0 }}
+                            transition={{ duration: 0.6, ease: [0.22, 1, 0.36, 1] }}
+                        >
+                            <SparkField />
+                        </motion.span>
+                    )}
+                </AnimatePresence>
 
                 {/* The send-off — the SAME pass the face check shows (see
                     LivenessVerdict): the mesh on the face turning green in one
@@ -791,38 +832,39 @@ export default function FaceMatchScreen({
                     of zero and the Worker applies the real one — so showing a
                     pass on the comparison would announce a result that can
                     still be refused. */}
+                {/* The green light out of the centre only (2026-12-03) — not
+                    VerdictMark's inset ring: that ring is square-cornered under
+                    this rounded frame and doubled the frame's own green border
+                    into thick blobs at the corners. The frame's border and its
+                    soft glow carry the edge instead (see `frameShadow`). */}
                 {celebrating && (
-                    <span aria-hidden className="pointer-events-none absolute inset-0 z-30">
-                        {/* No mesh on the comparison's result (2026-12-01) — the green light
-                            and edge only. */}
-                        <VerdictMark phase="passed" glyph={false} />
-                    </span>
-                )}
-
-                {/* AI scanning line over the face — moves while matching */}
-                {matchState === 'matching' && (
-                    <motion.div
-                        className="absolute start-0 end-0 pointer-events-none z-20"
-                        style={{
-                            height: '3px',
-                            background:
-                                'linear-gradient(90deg, transparent 0%, rgba(122,168,255,0.95) 50%, transparent 100%)',
-                            boxShadow: '0 0 14px 3px rgba(122,168,255,0.7)',
-                        }}
-                        animate={{ top: ['0%', '100%', '0%'] }}
-                        transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
+                    <span
+                        aria-hidden
+                        className="verdict-unlock pointer-events-none absolute inset-0 z-30"
+                        style={{ '--verdict-color': VERDICT_PASS } as React.CSSProperties}
                     />
                 )}
 
-                {/* ID image — crossfades over the face every cycle */}
+                {/* ID image — slides up into place, then crossfades over the
+                    face every cycle; on the verdict it eases away instead of
+                    vanishing. */}
+                <AnimatePresence>
                 {idImage && matchState === 'matching' && comparing && (
                     <motion.div
+                        key="id-card"
                         className="absolute z-10 w-224 h-126 bottom-9 start-28"
-                        animate={{ opacity: [0.5, 1, 1, 0.5, 0.5] }}
+                        initial={{ opacity: 0, y: 16, scale: 0.96 }}
+                        animate={{ opacity: 1, y: 0, scale: 1 }}
+                        exit={{ opacity: 0, y: 10, scale: 0.97 }}
+                        transition={{ duration: 0.7, ease: [0.22, 1, 0.36, 1] }}
+                    >
+                    <motion.div
+                        className="h-full w-full"
+                        animate={{ opacity: [1, 1, 0.55, 0.55, 1] }}
                         transition={{
                             duration: 2,
                             ease: 'easeInOut',
-                            times: [0, 0.5, 0.5, 1, 1],
+                            times: [0, 0.4, 0.6, 0.85, 1],
                             repeat: Infinity,
                         }}
                     >
@@ -840,7 +882,7 @@ export default function FaceMatchScreen({
                                     initial={{ opacity: 0, scale: 0.94 }}
                                     animate={{ opacity: 1, scale: 1 }}
                                     exit={{ opacity: 0, scale: 0.94 }}
-                                    transition={{ duration: 0.15 }}
+                                    transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
                                     className="absolute pointer-events-none"
                                     style={{
                                         top: '22%',
@@ -904,7 +946,9 @@ export default function FaceMatchScreen({
                             )}
                         </AnimatePresence>
                     </motion.div>
+                    </motion.div>
                 )}
+                </AnimatePresence>
             </div>
 
             {matchState === 'review' && (
